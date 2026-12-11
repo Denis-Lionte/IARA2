@@ -16,18 +16,29 @@ class App {
   // DOM elements
   private scoreEl: HTMLElement;
   private pipetteBadgeEl: HTMLElement;
+  private handStatusEl: HTMLElement;
   private protocolGoalEl: HTMLElement;
   private protocolStepsEl: HTMLElement;
   private targetSwatchEl: HTMLElement;
   private currentSwatchEl: HTMLElement;
+  private btnSwitchCam: HTMLButtonElement;
+  private btnPlaceAr: HTMLButtonElement;
   private btnInputMode: HTMLButtonElement;
   private btnDebug: HTMLButtonElement;
+  private arPanel: HTMLElement;
+  private arScaleInput: HTMLInputElement;
+  private arTiltInput: HTMLInputElement;
   private toastContainer: HTMLElement;
   private completionBanner: HTMLElement;
   private completionDetails: HTMLElement;
   private dwellIndicator: HTMLElement;
   private dwellProgressCircle: SVGCircleElement;
   private hintTextEl: HTMLElement;
+
+  // AR Placement state
+  private arNormX = 0.5;
+  private arNormY = 0.62;
+  private arDragging = false;
 
   // Loop timing & dwell tracking
   private lastFrameMs = performance.now();
@@ -44,12 +55,18 @@ class App {
 
     this.scoreEl = document.getElementById('score-value')!;
     this.pipetteBadgeEl = document.getElementById('pipette-badge')!;
+    this.handStatusEl = document.getElementById('hand-status-badge')!;
     this.protocolGoalEl = document.getElementById('protocol-goal')!;
     this.protocolStepsEl = document.getElementById('protocol-steps')!;
     this.targetSwatchEl = document.getElementById('target-swatch')!;
     this.currentSwatchEl = document.getElementById('current-swatch')!;
+    this.btnSwitchCam = document.getElementById('btn-switch-cam') as HTMLButtonElement;
+    this.btnPlaceAr = document.getElementById('btn-place-ar') as HTMLButtonElement;
     this.btnInputMode = document.getElementById('btn-input-mode') as HTMLButtonElement;
     this.btnDebug = document.getElementById('btn-debug') as HTMLButtonElement;
+    this.arPanel = document.getElementById('ar-panel')!;
+    this.arScaleInput = document.getElementById('ar-scale') as HTMLInputElement;
+    this.arTiltInput = document.getElementById('ar-tilt') as HTMLInputElement;
     this.toastContainer = document.getElementById('toast-container')!;
     this.completionBanner = document.getElementById('completion-banner')!;
     this.completionDetails = document.getElementById('completion-details')!;
@@ -71,13 +88,20 @@ class App {
   private async initInput(): Promise<void> {
     this.showToast('Initializing camera & hand tracking...', 'warn');
     const res = await this.tracker.initWebcamAndModel();
+    this.updateCameraButtonLabel();
     if (res.ok) {
       this.updateModeUI('webcam');
-      this.showToast('Webcam hand tracking ready!', 'success');
+      this.showToast(`Camera ready (${this.tracker.getCameraLabel()})`, 'success');
     } else {
       this.updateModeUI('mouse');
       this.showToast(`Mouse fallback active (${res.reason ?? 'no camera'})`, 'warn');
     }
+  }
+
+  private updateCameraButtonLabel(): void {
+    const label = this.tracker.getCameraLabel();
+    const short = label.length > 12 ? `${label.slice(0, 12)}…` : label;
+    this.btnSwitchCam.textContent = `Cam: ${short}`;
   }
 
   private bindUI(): void {
@@ -103,6 +127,84 @@ class App {
       this.completionBanner.classList.add('hidden');
       this.syncHUD();
       this.showToast('Lab glassware reset', 'warn');
+    });
+
+    this.btnSwitchCam.addEventListener('click', async () => {
+      this.showToast('Switching camera...', 'warn');
+      const res = await this.tracker.switchCamera();
+      this.updateCameraButtonLabel();
+      if (res.ok) {
+        this.updateModeUI('webcam');
+        this.showToast(`Switched to ${res.label}`, 'success');
+      } else {
+        this.showToast(res.reason ?? 'Failed to switch camera', 'error');
+      }
+    });
+
+    const setPlacementMode = (on: boolean) => {
+      this.scene.setPlacementMode(on);
+      this.tracker.setInputBlocked(on);
+      this.btnPlaceAr.classList.toggle('active-toggle', on);
+      this.btnPlaceAr.textContent = on ? 'Lock AR' : 'Place AR';
+      this.arPanel.classList.toggle('hidden', !on);
+      if (on) {
+        this.showToast('Tap or drag to place lab on your desk/object', 'success');
+      }
+    };
+
+    this.btnPlaceAr.addEventListener('click', () => {
+      setPlacementMode(!this.scene.isPlacementMode());
+    });
+
+    document.getElementById('btn-ar-lock')!.addEventListener('click', () => {
+      setPlacementMode(false);
+    });
+
+    document.getElementById('btn-ar-reset')!.addEventListener('click', () => {
+      this.arNormX = 0.5;
+      this.arNormY = 0.62;
+      this.arScaleInput.value = '1';
+      this.arTiltInput.value = '0';
+      this.scene.resetARTransform();
+    });
+
+    const applyARSliders = () => {
+      this.scene.setARScaleAndTilt(
+        parseFloat(this.arScaleInput.value),
+        parseFloat(this.arTiltInput.value)
+      );
+    };
+    this.arScaleInput.addEventListener('input', applyARSliders);
+    this.arTiltInput.addEventListener('input', applyARSliders);
+
+    window.addEventListener('pointerdown', (e) => {
+      if (!this.scene.isPlacementMode()) return;
+      if ((e.target as HTMLElement)?.closest('#hud-top, #ar-panel, #completion-banner')) return;
+      this.arDragging = true;
+      this.arNormX = e.clientX / window.innerWidth;
+      this.arNormY = e.clientY / window.innerHeight;
+      this.scene.setARTransform(
+        this.arNormX,
+        this.arNormY,
+        parseFloat(this.arScaleInput.value),
+        parseFloat(this.arTiltInput.value)
+      );
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!this.arDragging || !this.scene.isPlacementMode()) return;
+      this.arNormX = e.clientX / window.innerWidth;
+      this.arNormY = e.clientY / window.innerHeight;
+      this.scene.setARTransform(
+        this.arNormX,
+        this.arNormY,
+        parseFloat(this.arScaleInput.value),
+        parseFloat(this.arTiltInput.value)
+      );
+    });
+
+    window.addEventListener('pointerup', () => {
+      this.arDragging = false;
     });
 
     this.btnInputMode.addEventListener('click', async () => {
@@ -248,6 +350,20 @@ class App {
     });
   }
 
+  private updateHandBadge(mode: InputMode, trackingActive: boolean): void {
+    this.handStatusEl.className = 'pipette-badge';
+    if (mode === 'mouse') {
+      this.handStatusEl.textContent = 'MOUSE';
+      this.handStatusEl.classList.add('state-clean');
+    } else if (trackingActive) {
+      this.handStatusEl.textContent = 'TRACKING';
+      this.handStatusEl.classList.add('state-loaded');
+    } else {
+      this.handStatusEl.textContent = 'NO HAND';
+      this.handStatusEl.classList.add('state-dirty');
+    }
+  }
+
   private loop = (nowMs: number): void => {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
@@ -255,6 +371,7 @@ class App {
     this.fps = this.fps * 0.9 + instantFps * 0.1;
 
     const input = this.tracker.update(nowMs);
+    this.updateHandBadge(input.mode, input.trackingActive);
     this.scene.setPipetteFromNormalized(input.normX, input.normY, input.pinched);
 
     const zoneHit = this.scene.detectZone(this.sim.containers);

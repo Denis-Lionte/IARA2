@@ -36,9 +36,13 @@ body,
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transform: scaleX(-1);
+  transform: scaleX(1);
   z-index: 1;
-  opacity: 0.92;
+  opacity: 0.96;
+}
+
+#webcam.mirrored {
+  transform: scaleX(-1);
 }
 
 #webcam.webcam-off {
@@ -523,6 +527,58 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+}
+
+#ar-panel {
+  position: fixed;
+  bottom: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: rgba(10, 18, 28, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  max-width: 94vw;
+}
+
+.ar-panel-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #bae6fd;
+  text-align: center;
+}
+
+.ar-sliders {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ar-sliders label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ar-sliders input[type='range'] {
+  accent-color: var(--accent);
+  width: 100px;
+}
+
+.ar-panel-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .hidden {

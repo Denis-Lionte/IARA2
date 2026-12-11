@@ -57,15 +57,34 @@
             <span class="stat-label">PIPETTE</span>
             <span id="pipette-badge" class="pipette-badge state-no-tip">NO TIP</span>
           </div>
+          <div class="stat-pill">
+            <span class="stat-label">HAND</span>
+            <span id="hand-status-badge" class="pipette-badge state-no-tip">INIT...</span>
+          </div>
         </div>
 
         <div class="hud-actions">
           <button id="btn-new-challenge" class="btn btn-primary" title="Generate a new protocol">New Challenge</button>
           <button id="btn-reset" class="btn" title="Reset lab glassware">Reset Lab</button>
+          <button id="btn-switch-cam" class="btn" title="Switch Rear / Front / USB camera">Cam: Rear AR</button>
+          <button id="btn-place-ar" class="btn" title="Place &amp; align lab on a surface in your room">Place AR</button>
           <button id="btn-input-mode" class="btn" title="Switch between Webcam and Mouse control">Mode: Webcam</button>
           <button id="btn-debug" class="btn" title="Toggle Professor Demo Debug Overlay (D)">Debug (D)</button>
         </div>
       </header>
+
+      <!-- AR Surface Placement Panel -->
+      <div id="ar-panel" class="hidden">
+        <div class="ar-panel-title">AR Surface Placement — Tap or drag on your desk/object</div>
+        <div class="ar-sliders">
+          <label>Size <input id="ar-scale" type="range" min="0.45" max="1.45" step="0.05" value="1" /></label>
+          <label>Desk Tilt <input id="ar-tilt" type="range" min="-30" max="45" step="1" value="0" /></label>
+        </div>
+        <div class="ar-panel-actions">
+          <button id="btn-ar-reset" class="btn">Center</button>
+          <button id="btn-ar-lock" class="btn btn-primary">Lock AR</button>
+        </div>
+      </div>
 
       <!-- Floating Toast Stack -->
       <div id="toast-container"></div>

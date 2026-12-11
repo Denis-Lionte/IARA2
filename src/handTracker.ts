@@ -4,13 +4,13 @@ import { FilesetResolver, HandLandmarker, NormalizedLandmark } from '@mediapipe/
  * Pinch hysteresis thresholds (normalized MediaPipe coordinates).
  * Tune these values if lighting, camera distance, or hand size varies.
  */
-export const PINCH_ENGAGE_THRESHOLD = 0.045;
-export const PINCH_RELEASE_THRESHOLD = 0.065;
-export const EJECT_PINCH_ENGAGE = 0.045;
-export const EJECT_PINCH_RELEASE = 0.065;
+export const PINCH_ENGAGE_THRESHOLD = 0.048;
+export const PINCH_RELEASE_THRESHOLD = 0.072;
+export const EJECT_PINCH_ENGAGE = 0.048;
+export const EJECT_PINCH_RELEASE = 0.072;
 
 /** Exponential smoothing factor (0 = frozen, 1 = no smoothing) */
-export const HAND_SMOOTHING_ALPHA = 0.34;
+export const HAND_SMOOTHING_ALPHA = 0.36;
 
 const MEDIAPIPE_WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
@@ -18,12 +18,21 @@ const HAND_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 export type InputMode = 'webcam' | 'mouse';
+export type CameraFacing = 'environment' | 'user';
+
+export interface CameraOption {
+  deviceId: string | null;
+  facing: CameraFacing;
+  label: string;
+}
 
 export interface InputSnapshot {
   mode: InputMode;
   trackingActive: boolean;
   delegateUsed: string;
-  /** Mirrored normalized screen X in [0, 1] (0 = left, 1 = right) */
+  cameraLabel: string;
+  mirrored: boolean;
+  /** Normalized screen X in [0, 1] (0 = left, 1 = right) */
   normX: number;
   /** Normalized screen Y in [0, 1] (0 = top, 1 = bottom) */
   normY: number;
@@ -37,7 +46,7 @@ export interface InputSnapshot {
   ejectJustPressed: boolean;
   /** Raw normalized distance between landmarks 4 and 8 */
   pinchDistance: number;
-  /** Raw mirrored landmarks (21 points) for debug overlay */
+  /** Raw landmarks (21 points, mirrored if front cam) for debug overlay */
   landmarks: NormalizedLandmark[] | null;
 }
 
@@ -48,6 +57,12 @@ export class HandTracker {
   private mode: InputMode = 'webcam';
   private delegateUsed = 'NONE';
   private lastVideoTime = -1;
+
+  // Camera selection state
+  private cameras: CameraOption[] = [];
+  private activeCameraIndex = 0;
+  private activeFacing: CameraFacing = 'environment';
+  private activeCameraLabel = 'Rear AR';
 
   // Smoothed cursor in normalized [0, 1] screen space
   private smoothX = 0.5;
@@ -65,6 +80,7 @@ export class HandTracker {
   private mouseDown = false;
   private spaceDown = false;
   private eKeyDown = false;
+  private inputBlockedByUI = false;
 
   private lastLandmarks: NormalizedLandmark[] | null = null;
   private lastPinchDistance = 0;
@@ -72,17 +88,23 @@ export class HandTracker {
 
   constructor(videoEl: HTMLVideoElement) {
     this.video = videoEl;
+    // Default to rear camera on touch/mobile devices, front camera on desktop
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    this.activeFacing = isMobile ? 'environment' : 'user';
+    this.activeCameraLabel = isMobile ? 'Rear AR' : 'Front Cam';
     this.bindMouseKeyboard();
   }
 
   private bindMouseKeyboard(): void {
     window.addEventListener('pointermove', (e) => {
+      if (this.inputBlockedByUI) return;
       this.mouseNormX = Math.min(1, Math.max(0, e.clientX / window.innerWidth));
       this.mouseNormY = Math.min(1, Math.max(0, e.clientY / window.innerHeight));
     });
 
     window.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement)?.closest('#hud-top, #completion-banner')) return;
+      if (this.inputBlockedByUI) return;
+      if ((e.target as HTMLElement)?.closest('#hud-top, #completion-banner, #ar-panel')) return;
       if (e.button === 0) this.mouseDown = true;
     });
 
@@ -107,8 +129,23 @@ export class HandTracker {
     });
   }
 
+  public setInputBlocked(blocked: boolean): void {
+    this.inputBlockedByUI = blocked;
+    if (blocked) {
+      this.mouseDown = false;
+    }
+  }
+
   public getMode(): InputMode {
     return this.mode;
+  }
+
+  public isMirrored(): boolean {
+    return this.activeFacing === 'user';
+  }
+
+  public getCameraLabel(): string {
+    return this.activeCameraLabel;
   }
 
   public setMode(mode: InputMode): void {
@@ -120,9 +157,116 @@ export class HandTracker {
     }
   }
 
+  private applyVideoMirror(): void {
+    this.video.classList.toggle('mirrored', this.isMirrored());
+  }
+
+  private async refreshCameraList(): Promise<void> {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+      if (videoInputs.length > 0) {
+        this.cameras = videoInputs.map((d, idx) => {
+          const lower = (d.label || '').toLowerCase();
+          const isFront =
+            lower.includes('front') || lower.includes('user') || lower.includes('facetime');
+          const isBack =
+            lower.includes('back') || lower.includes('rear') || lower.includes('environment');
+          const facing: CameraFacing = isFront
+            ? 'user'
+            : isBack
+              ? 'environment'
+              : idx === 0
+                ? this.activeFacing
+                : 'user';
+          return {
+            deviceId: d.deviceId,
+            facing,
+            label: d.label || `Camera ${idx + 1}`,
+          };
+        });
+      }
+    } catch {
+      // Ignore enumerateDevices errors
+    }
+  }
+
+  private async startStream(option?: CameraOption): Promise<void> {
+    if (this.stream) {
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+    }
+
+    const facing = option ? option.facing : this.activeFacing;
+    this.activeFacing = facing;
+    this.activeCameraLabel = option?.label ?? (facing === 'environment' ? 'Rear AR' : 'Front Cam');
+
+    const constraints: MediaStreamConstraints = {
+      video: option?.deviceId
+        ? {
+            deviceId: { exact: option.deviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          }
+        : {
+            facingMode: { ideal: facing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+      audio: false,
+    };
+
+    this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+    this.video.srcObject = this.stream;
+    this.applyVideoMirror();
+    await this.video.play();
+
+    // Update actual facingMode from active track if reported by browser
+    const track = this.stream.getVideoTracks()[0];
+    const settings = track?.getSettings?.();
+    if (settings?.facingMode === 'user' || settings?.facingMode === 'environment') {
+      this.activeFacing = settings.facingMode;
+      this.applyVideoMirror();
+    }
+    this.lastVideoTime = -1;
+  }
+
+  private async ensureLandmarker(): Promise<void> {
+    if (this.landmarker) return;
+    const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+
+    try {
+      this.landmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: HAND_MODEL_URL,
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        numHands: 1,
+        minHandDetectionConfidence: 0.35,
+        minHandPresenceConfidence: 0.35,
+        minTrackingConfidence: 0.35,
+      });
+      this.delegateUsed = 'GPU';
+    } catch {
+      this.landmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: HAND_MODEL_URL,
+          delegate: 'CPU',
+        },
+        runningMode: 'VIDEO',
+        numHands: 1,
+        minHandDetectionConfidence: 0.35,
+        minHandPresenceConfidence: 0.35,
+        minTrackingConfidence: 0.35,
+      });
+      this.delegateUsed = 'CPU';
+    }
+  }
+
   /**
    * Initializes webcam + MediaPipe HandLandmarker (GPU with CPU fallback).
-   * Returns { ok: true } or { ok: false, reason } if webcam/ML is unavailable.
    */
   public async initWebcamAndModel(): Promise<{ ok: boolean; reason?: string }> {
     try {
@@ -131,41 +275,9 @@ export class HandTracker {
         return { ok: false, reason: 'Camera API unavailable in this browser' };
       }
 
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-
-      this.video.srcObject = this.stream;
-      await this.video.play();
-
-      const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-
-      try {
-        this.landmarker = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: HAND_MODEL_URL,
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-        });
-        this.delegateUsed = 'GPU';
-      } catch {
-        this.landmarker = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: HAND_MODEL_URL,
-            delegate: 'CPU',
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-        });
-        this.delegateUsed = 'CPU';
-      }
+      await this.startStream();
+      await this.refreshCameraList();
+      await this.ensureLandmarker();
 
       this.setMode('webcam');
       return { ok: true };
@@ -176,8 +288,40 @@ export class HandTracker {
     }
   }
 
+  /**
+   * Switches between available cameras (or toggles Rear AR <-> Front Selfie).
+   */
+  public async switchCamera(): Promise<{ ok: boolean; label: string; reason?: string }> {
+    try {
+      await this.refreshCameraList();
+      if (this.cameras.length > 1) {
+        this.activeCameraIndex = (this.activeCameraIndex + 1) % this.cameras.length;
+        await this.startStream(this.cameras[this.activeCameraIndex]);
+      } else {
+        const nextFacing: CameraFacing =
+          this.activeFacing === 'environment' ? 'user' : 'environment';
+        await this.startStream({
+          deviceId: null,
+          facing: nextFacing,
+          label: nextFacing === 'environment' ? 'Rear AR' : 'Front Cam',
+        });
+      }
+      await this.ensureLandmarker();
+      this.setMode('webcam');
+      return { ok: true, label: this.activeCameraLabel };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not switch camera';
+      return { ok: false, label: this.activeCameraLabel, reason: msg };
+    }
+  }
+
   public update(nowMs: number): InputSnapshot {
-    if (this.mode === 'mouse' || !this.landmarker || this.video.readyState < 2) {
+    if (
+      this.mode === 'mouse' ||
+      !this.landmarker ||
+      this.video.readyState < 2 ||
+      this.video.videoWidth === 0
+    ) {
       this.smoothX += (this.mouseNormX - this.smoothX) * 0.45;
       this.smoothY += (this.mouseNormY - this.smoothY) * 0.45;
 
@@ -188,6 +332,8 @@ export class HandTracker {
         mode: this.mode,
         trackingActive: this.mode === 'mouse',
         delegateUsed: this.mode === 'mouse' ? 'MOUSE' : this.delegateUsed,
+        cameraLabel: this.activeCameraLabel,
+        mirrored: this.isMirrored(),
         normX: this.smoothX,
         normY: this.smoothY,
         pinched,
@@ -210,16 +356,16 @@ export class HandTracker {
 
       if (result.landmarks && result.landmarks.length > 0) {
         this.handDetected = true;
-        // Mirror X coordinate so it matches the horizontally mirrored <video>
-        const mirrored = result.landmarks[0].map((lm) => ({
+        const mirrorX = this.isMirrored();
+        const mapped = result.landmarks[0].map((lm) => ({
           ...lm,
-          x: 1 - lm.x,
+          x: mirrorX ? 1 - lm.x : lm.x,
         }));
-        this.lastLandmarks = mirrored;
+        this.lastLandmarks = mapped;
 
-        // Anchor: midpoint between 0 (wrist) and 9 (middle MCP), offset slightly for clear tip visibility
-        const wrist = mirrored[0];
-        const middleMcp = mirrored[9];
+        // Anchor: midpoint between 0 (wrist) and 9 (middle MCP), offset slightly for tip visibility
+        const wrist = mapped[0];
+        const middleMcp = mapped[9];
         const anchorX = (wrist.x + middleMcp.x) * 0.5 - 0.03;
         const anchorY = (wrist.y + middleMcp.y) * 0.5 - 0.06;
 
@@ -230,8 +376,8 @@ export class HandTracker {
         this.smoothY += (clampedY - this.smoothY) * HAND_SMOOTHING_ALPHA;
 
         // Primary pinch: 4 (thumb tip) to 8 (index tip)
-        const thumb = mirrored[4];
-        const index = mirrored[8];
+        const thumb = mapped[4];
+        const index = mapped[8];
         const pinchDist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
         this.lastPinchDistance = pinchDist;
 
@@ -242,7 +388,7 @@ export class HandTracker {
         }
 
         // Secondary pinch: 4 (thumb tip) to 12 (middle tip)
-        const middle = mirrored[12];
+        const middle = mapped[12];
         const ejectDist = Math.hypot(thumb.x - middle.x, thumb.y - middle.y);
         if (!this.isEjectPinched && ejectDist < EJECT_PINCH_ENGAGE) {
           this.isEjectPinched = true;
@@ -264,6 +410,8 @@ export class HandTracker {
       mode: 'webcam',
       trackingActive: this.handDetected,
       delegateUsed: this.delegateUsed,
+      cameraLabel: this.activeCameraLabel,
+      mirrored: this.isMirrored(),
       normX: this.smoothX,
       normY: this.smoothY,
       pinched,
