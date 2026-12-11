@@ -485,27 +485,33 @@ class App {
       this.handleActionResult(res, zoneHit.containerId);
     }
 
-    // 4. Eject tip: secondary pinch anywhere OR dwell 1.0s over Waste Bin
-    if (input.ejectJustPressed && this.sim.pipette.state !== 'NO_TIP') {
-      const res = this.sim.ejectTip();
-      this.handleActionResult(res, 'waste_bin');
-      this.wasteDwellSec = 0;
-    } else if (zoneHit.zone === 'WASTE_BIN' && this.sim.pipette.state !== 'NO_TIP') {
-      this.wasteDwellSec += dt;
-      const ratio = Math.min(1, this.wasteDwellSec / DWELL_EJECT_SECONDS);
-      const binPos = this.scene.getWasteBinScreenPosition();
-      this.dwellIndicator.style.left = `${binPos.x}px`;
-      this.dwellIndicator.style.top = `${binPos.y}px`;
-      this.dwellIndicator.classList.remove('hidden');
-      this.dwellProgressCircle.style.strokeDashoffset = String(113.1 * (1 - ratio));
-
-      if (this.wasteDwellSec >= DWELL_EJECT_SECONDS) {
+    // 4. Eject tip: ONLY allowed when over the Biohazard Waste Bin (pinch/E or 1.0s dwell)
+    if (zoneHit.zone === 'WASTE_BIN' && this.sim.pipette.state !== 'NO_TIP') {
+      if (input.ejectJustPressed) {
         const res = this.sim.ejectTip();
         this.handleActionResult(res, 'waste_bin');
         this.wasteDwellSec = 0;
         this.dwellIndicator.classList.add('hidden');
+      } else {
+        this.wasteDwellSec += dt;
+        const ratio = Math.min(1, this.wasteDwellSec / DWELL_EJECT_SECONDS);
+        const binPos = this.scene.getWasteBinScreenPosition();
+        this.dwellIndicator.style.left = `${binPos.x}px`;
+        this.dwellIndicator.style.top = `${binPos.y}px`;
+        this.dwellIndicator.classList.remove('hidden');
+        this.dwellProgressCircle.style.strokeDashoffset = String(113.1 * (1 - ratio));
+
+        if (this.wasteDwellSec >= DWELL_EJECT_SECONDS) {
+          const res = this.sim.ejectTip();
+          this.handleActionResult(res, 'waste_bin');
+          this.wasteDwellSec = 0;
+          this.dwellIndicator.classList.add('hidden');
+        }
       }
     } else {
+      if (input.ejectJustPressed && this.sim.pipette.state !== 'NO_TIP') {
+        this.showToast('Move over Biohazard Waste to eject tip', 'warn');
+      }
       this.wasteDwellSec = 0;
       this.dwellIndicator.classList.add('hidden');
     }

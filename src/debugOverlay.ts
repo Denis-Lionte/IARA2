@@ -131,7 +131,7 @@ export class DebugOverlay {
           : `SEARCHING (${input.delegateUsed})`;
 
     const lines = [
-      `VERSION:   v1.4.0`,
+      `VERSION:   v1.4.1`,
       `FPS:       ${fps.toFixed(0)}`,
       `TRACKING:  ${trackLabel}`,
       `PINCH D:   ${input.pinchDistance.toFixed(3)} (<${PINCH_ENGAGE_THRESHOLD} / >${PINCH_RELEASE_THRESHOLD})`,
