@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>AR Pipetting &amp; Mixing Trainer</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Mirrored webcam feed behind transparent Three.js canvas -->
+      <video id="webcam" playsinline autoplay muted></video>
+      <canvas id="three-canvas"></canvas>
+      <!-- 2D debug overlay for MediaPipe landmarks -->
+      <canvas id="debug-canvas" class="hidden"></canvas>
+      <!-- World-space projected container labels -->
+      <div id="labels-layer"></div>
+      <!-- Dwell progress ring for waste bin eject -->
+      <div id="dwell-indicator" class="hidden">
+        <svg viewBox="0 0 44 44">
+          <circle class="dwell-bg" cx="22" cy="22" r="18" />
+          <circle id="dwell-progress" class="dwell-fg" cx="22" cy="22" r="18" />
+        </svg>
+        <span class="dwell-text">Ejecting...</span>
+      </div>
+
+      <!-- Compact Top HUD -->
+      <header id="hud-top">
+        <div class="hud-brand">
+          <span class="hud-badge">AR BIO LAB</span>
+          <h1>Pipetting &amp; Mixing Trainer</h1>
+        </div>
+
+        <div class="hud-protocol" id="protocol-panel">
+          <div class="protocol-text">
+            <div class="protocol-label">CURRENT PROTOCOL</div>
+            <div id="protocol-goal" class="protocol-goal">Loading...</div>
+            <div id="protocol-steps" class="protocol-steps"></div>
+          </div>
+          <div class="swatches">
+            <div class="swatch-box">
+              <span class="swatch-caption">Target</span>
+              <div id="target-swatch" class="swatch"></div>
+            </div>
+            <div class="swatch-box">
+              <span class="swatch-caption">Current</span>
+              <div id="current-swatch" class="swatch"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-stats">
+          <div class="stat-pill">
+            <span class="stat-label">SCORE</span>
+            <span id="score-value" class="stat-value">100</span>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-label">PIPETTE</span>
+            <span id="pipette-badge" class="pipette-badge state-no-tip">NO TIP</span>
+          </div>
+        </div>
+
+        <div class="hud-actions">
+          <button id="btn-new-challenge" class="btn btn-primary" title="Generate a new protocol">New Challenge</button>
+          <button id="btn-reset" class="btn" title="Reset lab glassware">Reset Lab</button>
+          <button id="btn-input-mode" class="btn" title="Switch between Webcam and Mouse control">Mode: Webcam</button>
+          <button id="btn-debug" class="btn" title="Toggle Professor Demo Debug Overlay (D)">Debug (D)</button>
+        </div>
+      </header>
+
+      <!-- Floating Toast Stack -->
+      <div id="toast-container"></div>
+
+      <!-- Challenge Completion Banner -->
+      <div id="completion-banner" class="hidden">
+        <div class="completion-card">
+          <div class="completion-icon">&#10003;</div>
+          <h2>Protocol Complete!</h2>
+          <p id="completion-details">Accuracy: 98% &middot; +50 Bonus Points</p>
+          <div class="completion-actions">
+            <button id="btn-next-challenge" class="btn btn-primary">Next Challenge</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Professor Demo Telemetry Panel -->
+      <aside id="debug-telemetry" class="hidden">
+        <div class="telemetry-header">TELEMETRY DEBUG [D]</div>
+        <pre id="telemetry-content"></pre>
+      </aside>
+
+      <!-- Subtle bottom control hint -->
+      <footer id="controls-hint">
+        <span id="hint-text">Pinch thumb &amp; index to aspirate/dispense &middot; Thumb &amp; middle (or hold over Waste) to eject tip</span>
+      </footer>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
