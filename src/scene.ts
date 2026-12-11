@@ -86,11 +86,15 @@ export class LabScene {
   private tipLiquidMat!: THREE.MeshStandardMaterial;
   private tipBottomLocalY = -1.42;
 
-  // Target stirrer & pulsing cues
+  // Target stirrer, pulsing cues, spectrophotometer readout, & next-step star
   private stirBarMesh: THREE.Mesh | null = null;
   private stirSpeed = 0;
   private tipBoxCueRing!: THREE.Mesh;
   private wasteCueRing!: THREE.Mesh;
+  private nextStarMesh!: THREE.Mesh;
+  private specCanvasCtx: CanvasRenderingContext2D | null = null;
+  private specScreenTex: THREE.CanvasTexture | null = null;
+  private lastSpecText = '';
 
   // Dynamic effects (in labAnchor local space)
   private particles: Particle[] = [];
@@ -132,6 +136,10 @@ export class LabScene {
     this.buildTipBox();
     this.buildGlassware();
     this.buildWasteBin();
+    this.buildMicroscope();
+    this.buildPetriDish();
+    this.buildSpectrophotometer();
+    this.buildNextStepStar();
     this.buildPipette();
 
     this.debugGroup.visible = false;
@@ -171,7 +179,7 @@ export class LabScene {
   }
 
   private buildLabMat(): void {
-    const matGeo = new THREE.BoxGeometry(10.6, 0.08, 2.4);
+    const matGeo = new THREE.BoxGeometry(11.2, 0.08, 3.4);
     const matMat = new THREE.MeshPhysicalMaterial({
       color: 0x0f172a,
       transparent: true,
@@ -605,6 +613,224 @@ export class LabScene {
     this.debugGroup.add(this.wasteBinWire);
   }
 
+  private buildMicroscope(): void {
+    const group = new THREE.Group();
+    group.position.set(-3.65, LAB_FLOOR_Y, -0.95);
+    group.rotation.y = 0.35;
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.2 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.5 });
+
+    // Base
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 1.05), darkMat);
+    base.position.y = 0.06;
+    group.add(base);
+
+    // Pillar & arm
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.85, 0.22), bodyMat);
+    pillar.position.set(0, 0.52, -0.32);
+    group.add(pillar);
+
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.55), bodyMat);
+    arm.position.set(0, 0.95, -0.1);
+    group.add(arm);
+
+    // Stage + glass slide
+    const stage = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.06, 0.62), darkMat);
+    stage.position.set(0, 0.46, 0.08);
+    group.add(stage);
+
+    const slide = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.02, 0.14),
+      new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.65 })
+    );
+    slide.position.set(0, 0.5, 0.08);
+    group.add(slide);
+
+    // Turret & objectives
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), darkMat);
+    turret.position.set(0, 0.84, 0.12);
+    group.add(turret);
+
+    [-0.08, 0, 0.08].forEach((ox, idx) => {
+      const obj = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.025, 0.18 + idx * 0.03, 10),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7, roughness: 0.2 })
+      );
+      obj.position.set(ox, 0.72, 0.12 + (idx === 1 ? 0.06 : -0.02));
+      group.add(obj);
+    });
+
+    // Eyepiece tube
+    const eyepiece = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.065, 0.45, 12), darkMat);
+    eyepiece.position.set(0, 1.18, 0.02);
+    eyepiece.rotation.x = 0.45;
+    group.add(eyepiece);
+
+    this.labAnchor.add(group);
+  }
+
+  private buildPetriDish(): void {
+    const group = new THREE.Group();
+    group.position.set(-3.25, LAB_FLOOR_Y, 0.95);
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.35,
+      roughness: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    // Dish wall & base
+    const wall = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.14, 24, 1, true), glassMat);
+    wall.position.y = 0.07;
+    group.add(wall);
+
+    const base = new THREE.Mesh(new THREE.CircleGeometry(0.46, 24), glassMat);
+    base.rotation.x = -Math.PI / 2;
+    base.position.y = 0.01;
+    group.add(base);
+
+    // Nutrient agar gel
+    const agar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.43, 0.43, 0.06, 24),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, transparent: true, opacity: 0.78, roughness: 0.2 })
+    );
+    agar.position.y = 0.04;
+    group.add(agar);
+
+    // Microbial colonies
+    const colonyGeo = new THREE.SphereGeometry(0.028, 8, 8);
+    const colonyMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.3 });
+    [
+      [-0.14, 0.08],
+      [0.12, -0.1],
+      [0.05, 0.18],
+      [-0.18, -0.14],
+    ].forEach(([cx, cz]) => {
+      const c = new THREE.Mesh(colonyGeo, colonyMat);
+      c.scale.y = 0.45;
+      c.position.set(cx, 0.072, cz);
+      group.add(c);
+    });
+
+    this.labAnchor.add(group);
+  }
+
+  private buildSpectrophotometer(): void {
+    const group = new THREE.Group();
+    group.position.set(3.55, LAB_FLOOR_Y, -0.95);
+    group.rotation.y = -0.35;
+
+    const housingMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.1 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 });
+
+    // Main body
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.56, 0.92), housingMat);
+    body.position.y = 0.28;
+    group.add(body);
+
+    // Slanted display bezel
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.36, 0.08), darkMat);
+    bezel.position.set(-0.1, 0.46, 0.42);
+    bezel.rotation.x = -0.42;
+    group.add(bezel);
+
+    // Live LCD canvas texture
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    this.specCanvasCtx = canvas.getContext('2d');
+    this.specScreenTex = new THREE.CanvasTexture(canvas);
+    this.updateSpectroDisplay(0, 0, 0, 0);
+
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.68, 0.28),
+      new THREE.MeshBasicMaterial({ map: this.specScreenTex })
+    );
+    screen.position.set(-0.1, 0.475, 0.465);
+    screen.rotation.x = -0.42;
+    group.add(screen);
+
+    // Cuvette chamber + sample cuvette
+    const well = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.24), darkMat);
+    well.position.set(0.34, 0.56, 0.05);
+    group.add(well);
+
+    const cuvette = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.34, 0.12),
+      new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 })
+    );
+    cuvette.position.set(0.34, 0.72, 0.05);
+    group.add(cuvette);
+
+    this.labAnchor.add(group);
+  }
+
+  private updateSpectroDisplay(vol: number, r: number, g: number, b: number): void {
+    if (!this.specCanvasCtx || !this.specScreenTex) return;
+    const absorbance = vol > 0 ? ((255 - (r + g + b) / 3) / 255 * 1.4 + vol / 300 * 0.4).toFixed(2) : '0.00';
+    const key = `${absorbance}-${vol}`;
+    if (key === this.lastSpecText) return;
+    this.lastSpecText = key;
+
+    const ctx = this.specCanvasCtx;
+    ctx.fillStyle = '#04131e';
+    ctx.fillRect(0, 0, 256, 128);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, 248, 120);
+
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText('SPEC UV-VIS 595nm', 18, 34);
+
+    ctx.fillStyle = '#4ade80';
+    ctx.font = 'bold 42px monospace';
+    ctx.fillText(`A = ${absorbance}`, 22, 92);
+
+    this.specScreenTex.needsUpdate = true;
+  }
+
+  private buildNextStepStar(): void {
+    const shape = new THREE.Shape();
+    const spikes = 5;
+    const outerR = 0.24;
+    const innerR = 0.11;
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const angle = (i / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+      if (i === 0) shape.moveTo(x, y);
+      else shape.lineTo(x, y);
+    }
+    shape.closePath();
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.06,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.02,
+      bevelSegments: 2,
+    });
+    geo.center();
+
+    this.nextStarMesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xca8a04,
+        emissiveIntensity: 0.65,
+        roughness: 0.2,
+        metalness: 0.4,
+      })
+    );
+    this.labAnchor.add(this.nextStarMesh);
+  }
+
   private buildPipette(): void {
     const barrel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.11, 0.095, 1.35, 16),
@@ -865,7 +1091,8 @@ export class LabScene {
     containers: Map<string, ContainerState>,
     pipette: PipetteData,
     protocol: ProtocolChallenge,
-    activeHit: ZoneHit
+    activeHit: ZoneHit,
+    nextTargetId: string | null = null
   ): void {
     this.tipGroup.visible = pipette.state !== 'NO_TIP';
     if (activeHit.zone === 'TOO_DEEP' && pipette.state !== 'NO_TIP') {
@@ -926,6 +1153,34 @@ export class LabScene {
 
       beaker.deepWire.position.set(beaker.x, beaker.baseY + 0.2, 0);
       beaker.deepWire.visible = fillRatio > 0.05;
+    }
+
+    // Update spectrophotometer readout from target flask
+    const targetState = containers.get('target');
+    if (targetState) {
+      this.updateSpectroDisplay(targetState.volume, targetState.r, targetState.g, targetState.b);
+    }
+
+    // Position & animate 3D Next-Step Star above the recommended station
+    if (nextTargetId && this.nextStarMesh) {
+      let starX = 0;
+      let starY = LAB_FLOOR_Y + 2.55;
+      if (nextTargetId === 'tip_box') {
+        starX = this.tipBoxX;
+        starY = LAB_FLOOR_Y + 1.7;
+      } else if (nextTargetId === 'waste_bin') {
+        starX = this.wasteBinX;
+        starY = LAB_FLOOR_Y + 2.35;
+      } else {
+        const b = this.beakers.get(nextTargetId);
+        if (b) starX = b.x;
+      }
+      const t = performance.now() * 0.003;
+      this.nextStarMesh.visible = true;
+      this.nextStarMesh.position.set(starX, starY + Math.sin(t * 1.4) * 0.12, 0);
+      this.nextStarMesh.rotation.y = t;
+    } else if (this.nextStarMesh) {
+      this.nextStarMesh.visible = false;
     }
 
     // Pulsing cues on Tip Box (when NO_TIP) and Waste Bin (when USED_DIRTY)

@@ -367,6 +367,7 @@ class App {
         if (res.message) this.showToast(res.message, 'warn');
         break;
       case 'NO_TIP_ERROR':
+      case 'SECOND_CLICK_DAMAGE_ERROR':
         labAudio.playError();
         if (res.message) this.showToast(res.message, 'error');
         break;
@@ -558,7 +559,13 @@ class App {
     }
 
     // 6. Update 3D visuals, particles, debug overlay, and render
-    this.scene.syncVisuals(this.sim.containers, this.sim.pipette, this.sim.protocol, zoneHit);
+    this.scene.syncVisuals(
+      this.sim.containers,
+      this.sim.pipette,
+      this.sim.protocol,
+      zoneHit,
+      this.sim.getNextTargetId()
+    );
     this.scene.updateEffects(dt);
     this.scene.render();
     this.debugOverlay.update(this.fps, input, this.sim.pipette, zoneHit);

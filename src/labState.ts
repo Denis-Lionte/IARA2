@@ -79,6 +79,7 @@ export interface ActionResult {
     | 'NO_TIP_ERROR'
     | 'DRAWING_AIR'
     | 'BLOW_BUBBLES_ERROR'
+    | 'SECOND_CLICK_DAMAGE_ERROR'
     | 'CONTAMINATION'
     | 'TOO_DEEP_WARN'
     | 'EMPTY_CONTAINER'
@@ -446,7 +447,19 @@ export class LabSimulation {
     }
 
     // 3. Aspirate flow when tip is empty (CLEAN_TIP or USED_DIRTY)
-    if (prevStage === 'FREE' && (currStage === 'FIRST_STOP' || currStage === 'SECOND_STOP')) {
+    // Pressing SECOND_STOP while empty/priming risks damaging the pipette!
+    if (currStage === 'SECOND_STOP') {
+      this.pipette.plungerPrimed = false;
+      this.mistakes += 1;
+      this.score = Math.max(0, this.score - 15);
+      return {
+        type: 'SECOND_CLICK_DAMAGE_ERROR',
+        message: 'Never use 2nd Click to take liquid — can damage pipette! (-15 pts)',
+        scoreDelta: -15,
+      };
+    }
+
+    if (prevStage === 'FREE' && currStage === 'FIRST_STOP') {
       if (isSubmerged) {
         this.pipette.plungerPrimed = false;
         this.mistakes += 1;
@@ -465,8 +478,8 @@ export class LabSimulation {
       };
     }
 
-    // Releasing back to FREE: suck in liquid if submerged & primed
-    if (currStage === 'FREE' && prevStage !== 'FREE') {
+    // Releasing back to FREE: suck in liquid ONLY from FIRST_STOP when primed & submerged
+    if (currStage === 'FREE' && prevStage === 'FIRST_STOP') {
       if (!this.pipette.plungerPrimed) return { type: 'NONE', scoreDelta: 0 };
       this.pipette.plungerPrimed = false;
 
@@ -526,6 +539,18 @@ export class LabSimulation {
       container.b = Math.round((container.b * oldVol + this.pipette.b * addedVol) / totalVol);
     }
     container.volume = totalVol;
+  }
+
+  /**
+   * Returns the station ID where the next-step Star should float.
+   */
+  public getNextTargetId(): string | null {
+    if (this.protocol.completed) return null;
+    if (this.pipette.state === 'NO_TIP') return 'tip_box';
+    if (this.pipette.state === 'USED_DIRTY') return 'waste_bin';
+    if (this.pipette.state === 'LOADED') return 'target';
+    const nextStep = this.protocol.steps.find((s) => s.dispensedUnits < s.requiredUnits);
+    return nextStep ? nextStep.reagentId : 'target';
   }
 
   private checkChallengeComplete(): ActionResult | null {
