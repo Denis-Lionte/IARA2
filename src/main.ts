@@ -4,7 +4,7 @@ import { DebugOverlay } from './debugOverlay';
 import { GyroTracker } from './gyro';
 import { HandTracker, InputMode } from './handTracker';
 import { ActionResult, LabSimulation } from './labState';
-import { LabScene } from './scene';
+import { InstrumentId, LabScene } from './scene';
 
 const DWELL_EJECT_SECONDS = 1.0;
 
@@ -25,6 +25,7 @@ class App {
   private currentSwatchEl: HTMLElement;
   private btnSwitchCam: HTMLButtonElement;
   private btnVolumeDial: HTMLButtonElement;
+  private btnDockPipette: HTMLButtonElement;
   private btnGyro: HTMLButtonElement;
   private btnPlaceAr: HTMLButtonElement;
   private btnInputMode: HTMLButtonElement;
@@ -32,6 +33,10 @@ class App {
   private btnToggleHud: HTMLButtonElement;
   private hudTop: HTMLElement;
   private controlsHint: HTMLElement;
+  private instrumentModal: HTMLElement;
+  private instBadge: HTMLElement;
+  private instTitle: HTMLElement;
+  private instBody: HTMLElement;
   private arPanel: HTMLElement;
   private arScaleInput: HTMLInputElement;
   private arTiltInput: HTMLInputElement;
@@ -70,6 +75,7 @@ class App {
     this.currentSwatchEl = document.getElementById('current-swatch')!;
     this.btnSwitchCam = document.getElementById('btn-switch-cam') as HTMLButtonElement;
     this.btnVolumeDial = document.getElementById('btn-volume-dial') as HTMLButtonElement;
+    this.btnDockPipette = document.getElementById('btn-dock-pipette') as HTMLButtonElement;
     this.btnGyro = document.getElementById('btn-gyro') as HTMLButtonElement;
     this.btnPlaceAr = document.getElementById('btn-place-ar') as HTMLButtonElement;
     this.btnInputMode = document.getElementById('btn-input-mode') as HTMLButtonElement;
@@ -77,6 +83,10 @@ class App {
     this.btnToggleHud = document.getElementById('btn-toggle-hud') as HTMLButtonElement;
     this.hudTop = document.getElementById('hud-top')!;
     this.controlsHint = document.getElementById('controls-hint')!;
+    this.instrumentModal = document.getElementById('instrument-modal')!;
+    this.instBadge = document.getElementById('inst-badge')!;
+    this.instTitle = document.getElementById('inst-title')!;
+    this.instBody = document.getElementById('inst-body')!;
     this.arPanel = document.getElementById('ar-panel')!;
     this.arScaleInput = document.getElementById('ar-scale') as HTMLInputElement;
     this.arTiltInput = document.getElementById('ar-tilt') as HTMLInputElement;
@@ -156,6 +166,44 @@ class App {
       const nextVol = this.sim.cycleSelectedVolume();
       this.btnVolumeDial.textContent = `Dial: ${nextVol} µL`;
       this.showToast(`Pipette dialed to ${nextVol} µL`, 'success');
+    });
+
+    const toggleDock = (dock: boolean) => {
+      this.scene.setPipetteDocked(dock);
+      this.btnDockPipette.textContent = dock ? 'Pick Up Pipette' : 'Dock Pipette';
+      this.btnDockPipette.classList.toggle('active-toggle', dock);
+      labAudio.playTipAttach();
+      this.showToast(
+        dock
+          ? 'Pipette docked — turn around & tap Microscope, Petri Dish, or Spectrophotometer!'
+          : 'Pipette picked up!',
+        'success'
+      );
+    };
+
+    this.btnDockPipette.addEventListener('click', () => {
+      toggleDock(!this.scene.isPipetteDocked());
+    });
+
+    document.getElementById('btn-close-inst')!.addEventListener('click', () => {
+      this.instrumentModal.classList.add('hidden');
+      this.tracker.setInputBlocked(false);
+    });
+
+    // Tap / click directly on 3D instruments when pipette is docked (or remind to dock first)
+    window.addEventListener('pointerdown', (e) => {
+      if (this.scene.isPlacementMode() || !this.instrumentModal.classList.contains('hidden')) return;
+      if ((e.target as HTMLElement)?.closest('#hud-top, #ar-panel, #completion-banner, #btn-toggle-hud')) return;
+      const nx = e.clientX / window.innerWidth;
+      const ny = e.clientY / window.innerHeight;
+      const hitInst = this.scene.hitTestInstrument(nx, ny);
+      if (!hitInst) return;
+      if (!this.scene.isPipetteDocked()) {
+        labAudio.playWarning();
+        this.showToast('Put the pipette back on the stand first!', 'warn');
+        return;
+      }
+      this.openInstrumentUI(hitInst);
     });
 
     this.btnSwitchCam.addEventListener('click', async () => {
@@ -310,6 +358,10 @@ class App {
         toggleDebug();
       } else if (e.code === 'KeyH') {
         toggleHud();
+      } else if (e.code === 'ArrowLeft' || e.code === 'KeyQ') {
+        this.scene.camera.rotation.y += 0.14;
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyR') {
+        this.scene.camera.rotation.y -= 0.14;
       }
     });
   }
@@ -444,6 +496,132 @@ class App {
     });
   }
 
+  private openInstrumentUI(id: InstrumentId): void {
+    this.tracker.setInputBlocked(true);
+    this.instrumentModal.classList.remove('hidden');
+    labAudio.playTipAttach();
+
+    const target = this.sim.containers.get('target');
+    const vol = target?.volume ?? 0;
+    const r = target?.r ?? 220;
+    const g = target?.g ?? 240;
+    const b = target?.b ?? 255;
+
+    if (id === 'spectro') {
+      this.instBadge.textContent = 'UV-VIS SPECTROPHOTOMETER';
+      this.instTitle.textContent = 'Absorbance Analyzer';
+      let wavelength = 595;
+      let blankOffset = 0;
+
+      const calcAbs = () => {
+        if (vol <= 0) return 0;
+        const darkness = (255 - (r + g + b) / 3) / 255;
+        const wlFactor = wavelength === 595 ? 1.0 : wavelength === 450 ? 0.78 : 0.62;
+        return Math.max(0, darkness * 1.45 * wlFactor + (vol / 300) * 0.35 - blankOffset);
+      };
+
+      const renderSpec = () => {
+        const abs = calcAbs();
+        const trans = Math.pow(10, -abs) * 100;
+        this.instBody.innerHTML = `
+          <div class="inst-screen">
+            <div>λ = ${wavelength} nm · Sample: ${vol} µL</div>
+            <div class="big-readout">A = ${abs.toFixed(3)}</div>
+            <div>Transmittance: ${trans.toFixed(1)} %T</div>
+          </div>
+          <div class="inst-row">
+            <button id="sp-450" class="btn ${wavelength === 450 ? 'active-toggle' : ''}">450 nm</button>
+            <button id="sp-595" class="btn ${wavelength === 595 ? 'active-toggle' : ''}">595 nm</button>
+            <button id="sp-660" class="btn ${wavelength === 660 ? 'active-toggle' : ''}">660 nm</button>
+            <button id="sp-blank" class="btn btn-primary">Blank (0.00)</button>
+          </div>
+        `;
+        document.getElementById('sp-450')!.onclick = () => { wavelength = 450; renderSpec(); };
+        document.getElementById('sp-595')!.onclick = () => { wavelength = 595; renderSpec(); };
+        document.getElementById('sp-660')!.onclick = () => { wavelength = 660; renderSpec(); };
+        document.getElementById('sp-blank')!.onclick = () => { blankOffset += abs; renderSpec(); };
+      };
+      renderSpec();
+      return;
+    }
+
+    if (id === 'microscope') {
+      this.instBadge.textContent = 'COMPOUND MICROSCOPE';
+      this.instTitle.textContent = 'Live Eyepiece View';
+      this.instBody.innerHTML = `
+        <canvas id="micro-canvas" class="inst-canvas" width="220" height="220"></canvas>
+        <div class="inst-row">
+          <label>Focus <input id="micro-focus" type="range" min="0" max="100" value="50" /></label>
+          <select id="micro-mag" class="btn">
+            <option value="40">40×</option>
+            <option value="100" selected>100×</option>
+            <option value="400">400×</option>
+          </select>
+        </div>
+      `;
+      const canvas = document.getElementById('micro-canvas') as HTMLCanvasElement;
+      const ctx = canvas.getContext('2d')!;
+      const focusEl = document.getElementById('micro-focus') as HTMLInputElement;
+      const magEl = document.getElementById('micro-mag') as HTMLSelectElement;
+
+      const drawMicro = () => {
+        const blur = Math.abs(parseInt(focusEl.value, 10) - 68) * 0.12;
+        const mag = parseInt(magEl.value, 10) / 100;
+        ctx.clearRect(0, 0, 220, 220);
+        ctx.filter = `blur(${blur.toFixed(1)}px)`;
+        ctx.fillStyle = vol > 0 ? `rgba(${r}, ${g}, ${b}, 0.22)` : 'rgba(186, 230, 253, 0.14)';
+        ctx.fillRect(0, 0, 220, 220);
+        for (let i = 0; i < 14; i++) {
+          const x = ((i * 53) % 170) + 25;
+          const y = ((i * 89) % 170) + 25;
+          ctx.beginPath();
+          ctx.ellipse(x, y, 7 * mag, 4 * mag, i * 0.7, 0, Math.PI * 2);
+          ctx.fillStyle = vol > 0 ? `rgb(${r}, ${g}, ${b})` : '#38bdf8';
+          ctx.fill();
+        }
+        ctx.filter = 'none';
+      };
+      focusEl.oninput = drawMicro;
+      magEl.onchange = drawMicro;
+      drawMicro();
+      return;
+    }
+
+    // Petri Dish UI
+    this.instBadge.textContent = 'PETRI DISH CULTURE';
+    this.instTitle.textContent = 'Agar Plate & Colony Counter';
+    let colonies = 4;
+    let inoculated = false;
+    const renderPetri = () => {
+      this.instBody.innerHTML = `
+        <canvas id="petri-canvas" class="inst-canvas" width="220" height="220"></canvas>
+        <div class="inst-row">
+          <span>Colonies: <strong>${colonies}</strong> · Est. ${(colonies * 2.5).toFixed(1)} × 10⁴ CFU/mL</span>
+          <button id="petri-inoc" class="btn btn-primary">${inoculated ? 'Streak Again' : 'Inoculate Sample'}</button>
+        </div>
+      `;
+      const canvas = document.getElementById('petri-canvas') as HTMLCanvasElement;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = inoculated && vol > 0 ? `rgba(${r}, ${g}, ${b}, 0.45)` : '#fef08a';
+      ctx.fillRect(0, 0, 220, 220);
+      for (let i = 0; i < colonies; i++) {
+        const cx = ((i * 67 + 40) % 150) + 35;
+        const cy = ((i * 97 + 30) % 150) + 35;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#f97316';
+        ctx.fill();
+      }
+      document.getElementById('petri-inoc')!.onclick = () => {
+        inoculated = true;
+        colonies += 5;
+        labAudio.playDispense();
+        renderPetri();
+      };
+    };
+    renderPetri();
+  }
+
   private updateHandBadge(mode: InputMode, trackingActive: boolean): void {
     this.handStatusEl.className = 'pipette-badge';
     if (mode === 'mouse') {
@@ -481,32 +659,57 @@ class App {
 
     const zoneHit = this.scene.detectZone(this.sim.containers);
 
-    // 1. Hovering over Sterile Tip Box automatically snaps on a fresh tip
-    if (zoneHit.zone === 'TIP_BOX' && this.sim.pipette.state === 'NO_TIP') {
-      const res = this.sim.attachTip();
-      this.handleActionResult(res, 'tip_box');
+    // 1. Hovering over Pipette Stand docks/undocks on first click
+    if (this.scene.isHoveringStand() && input.pinchJustPressed && !this.scene.isPipetteDocked()) {
+      this.scene.setPipetteDocked(true);
+      this.btnDockPipette.textContent = 'Pick Up Pipette';
+      this.btnDockPipette.classList.add('active-toggle');
+      labAudio.playTipAttach();
+      this.showToast('Pipette docked on stand — turn around & interact with instruments!', 'success');
     }
 
-    // 2. Continuous hazard checks (contamination & too deep)
-    if (
-      zoneHit.containerId &&
-      (zoneHit.zone === 'OPTIMAL_ZONE' || zoneHit.zone === 'TOO_DEEP')
-    ) {
-      const hazard = this.sim.checkImmersionHazards(zoneHit.containerId, zoneHit.zone, nowMs);
-      if (hazard.type !== 'NONE') {
-        this.handleActionResult(hazard, zoneHit.containerId);
+    // If docked and user pinches with hand, check if aiming at an instrument (or stand to pick up)
+    if (this.scene.isPipetteDocked()) {
+      if (input.pinchJustPressed) {
+        const hitInst = this.scene.hitTestInstrument(input.normX, input.normY);
+        if (hitInst) {
+          this.openInstrumentUI(hitInst);
+        } else if (this.scene.isHoveringStand()) {
+          this.scene.setPipetteDocked(false);
+          this.btnDockPipette.textContent = 'Dock Pipette';
+          this.btnDockPipette.classList.remove('active-toggle');
+          labAudio.playTipAttach();
+          this.showToast('Pipette picked up!', 'success');
+        }
       }
-    }
+    } else {
+      // 1b. Hovering over Sterile Tip Box automatically snaps on a fresh tip
+      if (zoneHit.zone === 'TIP_BOX' && this.sim.pipette.state === 'NO_TIP') {
+        const res = this.sim.attachTip();
+        this.handleActionResult(res, 'tip_box');
+      }
 
-    // 3. 3-stage plunger transitions (FREE <-> FIRST_STOP <-> SECOND_STOP)
-    if (input.plungerStage !== input.prevPlungerStage) {
-      const res = this.sim.handlePlungerTransition(
-        input.prevPlungerStage,
-        input.plungerStage,
-        zoneHit.containerId,
-        zoneHit.zone
-      );
-      this.handleActionResult(res, zoneHit.containerId);
+      // 2. Continuous hazard checks (contamination & too deep)
+      if (
+        zoneHit.containerId &&
+        (zoneHit.zone === 'OPTIMAL_ZONE' || zoneHit.zone === 'TOO_DEEP')
+      ) {
+        const hazard = this.sim.checkImmersionHazards(zoneHit.containerId, zoneHit.zone, nowMs);
+        if (hazard.type !== 'NONE') {
+          this.handleActionResult(hazard, zoneHit.containerId);
+        }
+      }
+
+      // 3. 3-stage plunger transitions (FREE <-> FIRST_STOP <-> SECOND_STOP)
+      if (input.plungerStage !== input.prevPlungerStage) {
+        const res = this.sim.handlePlungerTransition(
+          input.prevPlungerStage,
+          input.plungerStage,
+          zoneHit.containerId,
+          zoneHit.zone
+        );
+        this.handleActionResult(res, zoneHit.containerId);
+      }
     }
 
     // 4. Eject tip: ONLY allowed when over the Biohazard Waste Bin (pinch/E or 1.0s dwell)

@@ -31,7 +31,7 @@
       <!-- Compact Top HUD (hidden on startup) -->
       <header id="hud-top" class="hidden">
         <div class="hud-brand">
-          <span class="hud-badge">AR BIO LAB &middot; v1.6.0</span>
+          <span class="hud-badge">AR BIO LAB &middot; v1.7.0</span>
           <h1>Pipetting &amp; Mixing Trainer</h1>
         </div>
 
@@ -72,6 +72,7 @@
           <button id="btn-new-challenge" class="btn btn-primary" title="Generate a new protocol">New Challenge</button>
           <button id="btn-reset" class="btn" title="Reset lab glassware">Reset Lab</button>
           <button id="btn-volume-dial" class="btn" title="Dial pipette volume (20 / 50 / 100 µL)">Dial: 50 µL</button>
+          <button id="btn-dock-pipette" class="btn" title="Put pipette on stand / pick up">Dock Pipette</button>
           <button id="btn-switch-cam" class="btn" title="Switch Rear / Front / USB camera">Cam: Rear AR</button>
           <button id="btn-gyro" class="btn" title="Toggle 3D Gyroscope world-locked view">Gyro 3D: Off</button>
           <button id="btn-place-ar" class="btn" title="Place &amp; align lab on a surface in your room">Place AR</button>
@@ -95,6 +96,20 @@
 
       <!-- Floating Toast Stack -->
       <div id="toast-container"></div>
+
+      <!-- Custom AR Instrument Modal (Spectrophotometer / Microscope / Petri Dish) -->
+      <div id="instrument-modal" class="hidden">
+        <div class="instrument-card">
+          <div class="instrument-header">
+            <div>
+              <span id="inst-badge" class="hud-badge">AR INSTRUMENT</span>
+              <h2 id="inst-title">Instrument</h2>
+            </div>
+            <button id="btn-close-inst" class="btn">Close</button>
+          </div>
+          <div id="inst-body" class="instrument-body"></div>
+        </div>
+      </div>
 
       <!-- Challenge Completion Banner -->
       <div id="completion-banner" class="hidden">

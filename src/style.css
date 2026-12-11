@@ -486,6 +486,81 @@ body,
   }
 }
 
+#instrument-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 22;
+  background: rgba(5, 10, 18, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.instrument-card {
+  width: min(420px, 94vw);
+  background: rgba(10, 20, 34, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+}
+
+.instrument-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.instrument-header h2 {
+  font-size: 18px;
+  margin-top: 2px;
+}
+
+.instrument-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.inst-screen {
+  background: #04131e;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 12px;
+  padding: 14px;
+  font-family: 'Cascadia Code', ui-monospace, monospace;
+  color: #4ade80;
+  text-align: center;
+}
+
+.inst-screen .big-readout {
+  font-size: 28px;
+  font-weight: 800;
+  margin: 4px 0;
+}
+
+.inst-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inst-canvas {
+  width: 220px;
+  height: 220px;
+  margin: 0 auto;
+  border-radius: 50%;
+  border: 3px solid rgba(56, 189, 248, 0.5);
+  background: #07111b;
+  display: block;
+}
+
 #completion-banner {
   position: fixed;
   inset: 0;

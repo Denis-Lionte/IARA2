@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { PlungerStage } from './handTracker';
 import { ContainerState, PipetteData, ProtocolChallenge, ZoneType } from './labState';
 
+export type InstrumentId = 'microscope' | 'petri' | 'spectro';
+
 export interface ZoneHit {
   containerId: string | null;
   zone: ZoneType;
@@ -96,6 +98,12 @@ export class LabScene {
   private specScreenTex: THREE.CanvasTexture | null = null;
   private lastSpecText = '';
 
+  // Pipette stand & 360-degree interactable AR instruments
+  private standX = -5.55;
+  private standCueRing!: THREE.Mesh;
+  private instrumentGroups: Map<InstrumentId, THREE.Group> = new Map();
+  private pipetteDocked = false;
+
   // Dynamic effects (in labAnchor local space)
   private particles: Particle[] = [];
   private fallingTips: FallingTip[] = [];
@@ -133,6 +141,7 @@ export class LabScene {
     this.setupLighting();
     this.buildLabMat();
     this.buildPlacementGuide();
+    this.buildPipetteStand();
     this.buildTipBox();
     this.buildGlassware();
     this.buildWasteBin();
@@ -179,7 +188,7 @@ export class LabScene {
   }
 
   private buildLabMat(): void {
-    const matGeo = new THREE.BoxGeometry(11.2, 0.08, 3.4);
+    const matGeo = new THREE.BoxGeometry(12.6, 0.08, 2.5);
     const matMat = new THREE.MeshPhysicalMaterial({
       color: 0x0f172a,
       transparent: true,
@@ -188,7 +197,7 @@ export class LabScene {
       metalness: 0.1,
     });
     const matMesh = new THREE.Mesh(matGeo, matMat);
-    matMesh.position.set(0, LAB_FLOOR_Y - 0.04, 0);
+    matMesh.position.set(-0.4, LAB_FLOOR_Y - 0.04, 0);
     this.labAnchor.add(matMesh);
 
     const borderGeo = new THREE.EdgesGeometry(matGeo);
@@ -200,6 +209,48 @@ export class LabScene {
     const border = new THREE.LineSegments(borderGeo, borderMat);
     border.position.copy(matMesh.position);
     this.labAnchor.add(border);
+  }
+
+  private buildPipetteStand(): void {
+    const group = new THREE.Group();
+    group.position.set(this.standX, LAB_FLOOR_Y, 0);
+
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.1, 0.8),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.4 })
+    );
+    base.position.y = 0.05;
+    group.add(base);
+
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.06, 1.55, 12),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.6 })
+    );
+    pillar.position.set(-0.22, 0.82, 0);
+    group.add(pillar);
+
+    const cradle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.08, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 })
+    );
+    cradle.position.set(0.04, 1.48, 0);
+    group.add(cradle);
+
+    this.standCueRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.65, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    this.standCueRing.rotation.x = -Math.PI / 2;
+    this.standCueRing.position.set(this.standX, LAB_FLOOR_Y + 0.03, 0);
+    this.labAnchor.add(this.standCueRing);
+
+    this.labAnchor.add(group);
+    this.createLabelElement('pipette_stand', 'Pipette Stand');
   }
 
   private buildPlacementGuide(): void {
@@ -615,8 +666,11 @@ export class LabScene {
 
   private buildMicroscope(): void {
     const group = new THREE.Group();
-    group.position.set(-3.65, LAB_FLOOR_Y, -0.95);
-    group.rotation.y = 0.35;
+    // Placed to the right of the user (~75 deg) so you turn the camera to inspect it
+    group.position.set(7.8, LAB_FLOOR_Y, 6.2);
+    group.rotation.y = -1.05;
+    group.scale.setScalar(1.45);
+    group.userData.instrumentId = 'microscope';
 
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.2 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.5 });
@@ -668,11 +722,17 @@ export class LabScene {
     group.add(eyepiece);
 
     this.labAnchor.add(group);
+    this.instrumentGroups.set('microscope', group);
+    this.createLabelElement('microscope', 'Microscope (Tap)');
   }
 
   private buildPetriDish(): void {
     const group = new THREE.Group();
-    group.position.set(-3.25, LAB_FLOOR_Y, 0.95);
+    // Placed to the left of the user (~75 deg)
+    group.position.set(-7.8, LAB_FLOOR_Y + 0.35, 6.2);
+    group.rotation.y = 1.05;
+    group.scale.setScalar(1.65);
+    group.userData.instrumentId = 'petri';
 
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0xe0f2fe,
@@ -717,12 +777,17 @@ export class LabScene {
     });
 
     this.labAnchor.add(group);
+    this.instrumentGroups.set('petri', group);
+    this.createLabelElement('petri', 'Petri Dish (Tap)');
   }
 
   private buildSpectrophotometer(): void {
     const group = new THREE.Group();
-    group.position.set(3.55, LAB_FLOOR_Y, -0.95);
-    group.rotation.y = -0.35;
+    // Placed behind the user (~180 deg) so you turn around to use it
+    group.position.set(0, LAB_FLOOR_Y, 17.5);
+    group.rotation.y = Math.PI;
+    group.scale.setScalar(1.55);
+    group.userData.instrumentId = 'spectro';
 
     const housingMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.1 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 });
@@ -767,6 +832,8 @@ export class LabScene {
     group.add(cuvette);
 
     this.labAnchor.add(group);
+    this.instrumentGroups.set('spectro', group);
+    this.createLabelElement('spectro', 'Spectrophotometer (Tap)');
   }
 
   private updateSpectroDisplay(vol: number, r: number, g: number, b: number): void {
@@ -955,6 +1022,39 @@ export class LabScene {
     return this.camera.position.clone().add(dir.multiplyScalar(dist));
   }
 
+  public setPipetteDocked(docked: boolean): void {
+    this.pipetteDocked = docked;
+  }
+
+  public isPipetteDocked(): boolean {
+    return this.pipetteDocked;
+  }
+
+  public isHoveringStand(): boolean {
+    const tip = this.getTipAnchorLocalPosition();
+    return (
+      Math.abs(tip.x - this.standX) < 0.72 &&
+      tip.y >= LAB_FLOOR_Y - 0.1 &&
+      tip.y <= LAB_FLOOR_Y + 1.8
+    );
+  }
+
+  public hitTestInstrument(normX: number, normY: number): InstrumentId | null {
+    const ndc = new THREE.Vector2(normX * 2 - 1, -(normY * 2 - 1));
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const targets = Array.from(this.instrumentGroups.values());
+    const hits = this.raycaster.intersectObjects(targets, true);
+    if (hits.length === 0) return null;
+    let obj: THREE.Object3D | null = hits[0].object;
+    while (obj) {
+      if (obj.userData?.instrumentId) {
+        return obj.userData.instrumentId as InstrumentId;
+      }
+      obj = obj.parent;
+    }
+    return null;
+  }
+
   public setPipetteFromNormalized(
     normX: number,
     normY: number,
@@ -963,6 +1063,17 @@ export class LabScene {
     handRollRad = -0.08
   ): void {
     this.labAnchor.updateMatrixWorld(true);
+
+    if (this.pipetteDocked) {
+      const standLocal = new THREE.Vector3(this.standX + 0.04, LAB_FLOOR_Y + 1.05, 0);
+      const standWorld = this.labAnchor.localToWorld(standLocal);
+      this.pipetteGroup.position.lerp(standWorld, 0.3);
+      this.pipetteGroup.quaternion.copy(this.labAnchor.quaternion);
+      this.pipetteGroup.scale.setScalar(this.labAnchor.scale.x);
+      this.plungerMesh.position.y += (0.96 - this.plungerMesh.position.y) * 0.3;
+      this.ejectorSleeveMesh.position.y += (-0.68 - this.ejectorSleeveMesh.position.y) * 0.2;
+      return;
+    }
 
     const dynamicTilt = Math.max(-0.35, Math.min(0.35, handRollRad - velX * 1.4));
 
@@ -1201,28 +1312,56 @@ export class LabScene {
     const projectLocal = (localPos: THREE.Vector3) => {
       const p = localPos.clone();
       this.labAnchor.localToWorld(p);
+      // Hide labels that are behind the camera
+      const camLocal = p.clone().applyMatrix4(this.camera.matrixWorldInverse);
       p.project(this.camera);
       return {
+        visible: camLocal.z < -0.2,
         x: (p.x * 0.5 + 0.5) * window.innerWidth,
         y: (-p.y * 0.5 + 0.5) * window.innerHeight,
       };
     };
 
-    const tipPos = projectLocal(new THREE.Vector3(this.tipBoxX, LAB_FLOOR_Y + 1.15, 0));
-    const tipEl = this.labelElements.get('tip_box');
-    if (tipEl) {
-      tipEl.style.left = `${tipPos.x}px`;
-      tipEl.style.top = `${tipPos.y}px`;
-      tipEl.classList.toggle('active-zone', activeHit.containerId === 'tip_box');
-    }
+    const placeLabel = (id: string, pos: { visible: boolean; x: number; y: number }, active: boolean) => {
+      const el = this.labelElements.get(id);
+      if (!el) return;
+      el.style.display = pos.visible ? '' : 'none';
+      if (!pos.visible) return;
+      el.style.left = `${pos.x}px`;
+      el.style.top = `${pos.y}px`;
+      el.classList.toggle('active-zone', active);
+    };
 
-    const wastePos = projectLocal(new THREE.Vector3(this.wasteBinX, LAB_FLOOR_Y + 1.75, 0));
-    const wasteEl = this.labelElements.get('waste_bin');
-    if (wasteEl) {
-      wasteEl.style.left = `${wastePos.x}px`;
-      wasteEl.style.top = `${wastePos.y}px`;
-      wasteEl.classList.toggle('active-zone', activeHit.containerId === 'waste_bin');
-    }
+    placeLabel(
+      'pipette_stand',
+      projectLocal(new THREE.Vector3(this.standX, LAB_FLOOR_Y + 1.75, 0)),
+      this.pipetteDocked
+    );
+    placeLabel(
+      'tip_box',
+      projectLocal(new THREE.Vector3(this.tipBoxX, LAB_FLOOR_Y + 1.15, 0)),
+      activeHit.containerId === 'tip_box'
+    );
+    placeLabel(
+      'waste_bin',
+      projectLocal(new THREE.Vector3(this.wasteBinX, LAB_FLOOR_Y + 1.75, 0)),
+      activeHit.containerId === 'waste_bin'
+    );
+    placeLabel(
+      'microscope',
+      projectLocal(new THREE.Vector3(7.8, LAB_FLOOR_Y + 2.0, 6.2)),
+      false
+    );
+    placeLabel(
+      'petri',
+      projectLocal(new THREE.Vector3(-7.8, LAB_FLOOR_Y + 1.2, 6.2)),
+      false
+    );
+    placeLabel(
+      'spectro',
+      projectLocal(new THREE.Vector3(0, LAB_FLOOR_Y + 1.7, 17.5)),
+      false
+    );
 
     for (const [id, beaker] of this.beakers.entries()) {
       const el = this.labelElements.get(id);
@@ -1230,6 +1369,8 @@ export class LabScene {
       if (!el || !state) continue;
 
       const pos = projectLocal(beaker.labelAnchorLocal);
+      el.style.display = pos.visible ? '' : 'none';
+      if (!pos.visible) continue;
       el.style.left = `${pos.x}px`;
       el.style.top = `${pos.y}px`;
       el.classList.toggle('active-zone', activeHit.containerId === id);
