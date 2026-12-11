@@ -4,11 +4,13 @@ import { FilesetResolver, HandLandmarker, NormalizedLandmark } from '@mediapipe/
  * 3-stage micropipette plunger thresholds (normalized MediaPipe coordinates).
  * FREE (thumb up) -> FIRST_STOP (thumb slightly pressed) -> SECOND_STOP (thumb tucked/hidden).
  */
-export const FIRST_STOP_ENGAGE = 0.078;
+export const FIRST_STOP_ENGAGE = 0.075;
 export const FIRST_STOP_RELEASE = 0.092;
-export const SECOND_STOP_ENGAGE = 0.038;
-export const SECOND_STOP_RELEASE = 0.050;
-export const THUMB_HIDDEN_PALM_THRESHOLD = 0.042;
+export const SECOND_STOP_ENGAGE = 0.024;
+export const SECOND_STOP_RELEASE = 0.038;
+export const THUMB_HIDDEN_PALM_THRESHOLD = 0.028;
+/** Minimum time (ms) at FIRST_STOP before pushing through resistance to SECOND_STOP */
+export const SECOND_STOP_RESISTANCE_MS = 180;
 
 export const PINCH_ENGAGE_THRESHOLD = FIRST_STOP_ENGAGE;
 export const PINCH_RELEASE_THRESHOLD = FIRST_STOP_RELEASE;
@@ -90,6 +92,7 @@ export class HandTracker {
   // Hysteresis states
   private plungerStage: PlungerStage = 'FREE';
   private prevPlungerStage: PlungerStage = 'FREE';
+  private firstStopEnteredAt = 0;
   private isEjectPinched = false;
   private prevPinched = false;
   private prevEject = false;
@@ -448,21 +451,24 @@ export class HandTracker {
         const isSecondRaw =
           pinchDist < SECOND_STOP_ENGAGE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD;
         const isSecondHold =
-          pinchDist < SECOND_STOP_RELEASE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD;
+          pinchDist < SECOND_STOP_RELEASE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD + 0.008;
 
-        if (isSecondRaw) {
-          this.plungerStage = 'SECOND_STOP';
-        } else if (this.plungerStage === 'SECOND_STOP') {
+        if (this.plungerStage === 'SECOND_STOP') {
           if (!isSecondHold) {
             this.plungerStage = pinchDist > FIRST_STOP_RELEASE ? 'FREE' : 'FIRST_STOP';
+            this.firstStopEnteredAt = nowMs;
           }
         } else if (this.plungerStage === 'FIRST_STOP') {
           if (pinchDist > FIRST_STOP_RELEASE) {
             this.plungerStage = 'FREE';
+          } else if (isSecondRaw && nowMs - this.firstStopEnteredAt >= SECOND_STOP_RESISTANCE_MS) {
+            this.plungerStage = 'SECOND_STOP';
           }
         } else {
-          if (pinchDist < FIRST_STOP_ENGAGE) {
+          // From FREE, always stop at FIRST_STOP first (never skip directly to SECOND_STOP)
+          if (pinchDist < FIRST_STOP_ENGAGE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD) {
             this.plungerStage = 'FIRST_STOP';
+            this.firstStopEnteredAt = nowMs;
           }
         }
 
