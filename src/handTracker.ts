@@ -17,8 +17,9 @@ export const EJECT_PINCH_RELEASE = 0.072;
 
 export type PlungerStage = 'FREE' | 'FIRST_STOP' | 'SECOND_STOP';
 
-/** Exponential smoothing factor (0 = frozen, 1 = no smoothing) */
-export const HAND_SMOOTHING_ALPHA = 0.36;
+/** Adaptive smoothing bounds: steady when slow, responsive when fast */
+export const SMOOTHING_MIN_ALPHA = 0.16;
+export const SMOOTHING_MAX_ALPHA = 0.62;
 
 const MEDIAPIPE_WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
@@ -44,6 +45,10 @@ export interface InputSnapshot {
   normX: number;
   /** Normalized screen Y in [0, 1] (0 = top, 1 = bottom) */
   normY: number;
+  /** Horizontal velocity for natural pipette inertia tilt */
+  velX: number;
+  /** Hand roll angle in radians (from wrist 0 -> middle MCP 9) */
+  handRollRad: number;
   /** Current 3-stage plunger state */
   plungerStage: PlungerStage;
   /** Previous frame's plunger state */
@@ -79,6 +84,8 @@ export class HandTracker {
   // Smoothed cursor in normalized [0, 1] screen space
   private smoothX = 0.5;
   private smoothY = 0.42;
+  private velX = 0;
+  private smoothRollRad = -0.08;
 
   // Hysteresis states
   private plungerStage: PlungerStage = 'FREE';
@@ -350,8 +357,11 @@ export class HandTracker {
       this.video.readyState < 2 ||
       this.video.videoWidth === 0
     ) {
+      const prevX = this.smoothX;
       this.smoothX += (this.mouseNormX - this.smoothX) * 0.45;
       this.smoothY += (this.mouseNormY - this.smoothY) * 0.45;
+      this.velX = this.smoothX - prevX;
+      this.smoothRollRad += (-0.08 - this.smoothRollRad) * 0.25;
 
       const stage: PlungerStage =
         this.rightMouseDown || this.secondStopKeyDown || (this.mouseDown && this.shiftDown)
@@ -370,6 +380,8 @@ export class HandTracker {
         mirrored: this.isMirrored(),
         normX: this.smoothX,
         normY: this.smoothY,
+        velX: this.velX,
+        handRollRad: this.smoothRollRad,
         plungerStage: stage,
         prevPlungerStage: this.prevPlungerStage,
         pinched,
@@ -409,8 +421,21 @@ export class HandTracker {
         const clampedX = Math.min(0.98, Math.max(0.02, anchorX));
         const clampedY = Math.min(0.96, Math.max(0.04, anchorY));
 
-        this.smoothX += (clampedX - this.smoothX) * HAND_SMOOTHING_ALPHA;
-        this.smoothY += (clampedY - this.smoothY) * HAND_SMOOTHING_ALPHA;
+        // Velocity-adaptive smoothing: steady when holding still, fast when moving
+        const speed = Math.hypot(clampedX - this.smoothX, clampedY - this.smoothY);
+        const alpha = Math.min(
+          SMOOTHING_MAX_ALPHA,
+          Math.max(SMOOTHING_MIN_ALPHA, SMOOTHING_MIN_ALPHA + speed * 4.2)
+        );
+        const prevX = this.smoothX;
+        this.smoothX += (clampedX - this.smoothX) * alpha;
+        this.smoothY += (clampedY - this.smoothY) * alpha;
+        this.velX = this.smoothX - prevX;
+
+        // Subtle hand roll from wrist (0) -> middle MCP (9)
+        const rawAngle = Math.atan2(middleMcp.x - wrist.x, wrist.y - middleMcp.y);
+        const clampedRoll = Math.max(-0.35, Math.min(0.35, -rawAngle * 0.45 - 0.06));
+        this.smoothRollRad += (clampedRoll - this.smoothRollRad) * 0.22;
 
         // 3-stage plunger: FREE (thumb up) -> FIRST_STOP (slightly pressed) -> SECOND_STOP (thumb tucked/hidden)
         const thumb = mapped[4];
@@ -474,6 +499,8 @@ export class HandTracker {
       mirrored: this.isMirrored(),
       normX: this.smoothX,
       normY: this.smoothY,
+      velX: this.velX,
+      handRollRad: this.smoothRollRad,
       plungerStage: effectiveStage,
       prevPlungerStage: this.prevPlungerStage,
       pinched,

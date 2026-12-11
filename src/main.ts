@@ -24,6 +24,7 @@ class App {
   private targetSwatchEl: HTMLElement;
   private currentSwatchEl: HTMLElement;
   private btnSwitchCam: HTMLButtonElement;
+  private btnVolumeDial: HTMLButtonElement;
   private btnGyro: HTMLButtonElement;
   private btnPlaceAr: HTMLButtonElement;
   private btnInputMode: HTMLButtonElement;
@@ -39,6 +40,7 @@ class App {
   private completionDetails: HTMLElement;
   private dwellIndicator: HTMLElement;
   private dwellProgressCircle: SVGCircleElement;
+  private pipetteMiniPill: HTMLElement;
   private hintTextEl: HTMLElement;
 
   // AR Placement state
@@ -67,6 +69,7 @@ class App {
     this.targetSwatchEl = document.getElementById('target-swatch')!;
     this.currentSwatchEl = document.getElementById('current-swatch')!;
     this.btnSwitchCam = document.getElementById('btn-switch-cam') as HTMLButtonElement;
+    this.btnVolumeDial = document.getElementById('btn-volume-dial') as HTMLButtonElement;
     this.btnGyro = document.getElementById('btn-gyro') as HTMLButtonElement;
     this.btnPlaceAr = document.getElementById('btn-place-ar') as HTMLButtonElement;
     this.btnInputMode = document.getElementById('btn-input-mode') as HTMLButtonElement;
@@ -82,6 +85,7 @@ class App {
     this.completionDetails = document.getElementById('completion-details')!;
     this.dwellIndicator = document.getElementById('dwell-indicator')!;
     this.dwellProgressCircle = document.getElementById('dwell-progress') as unknown as SVGCircleElement;
+    this.pipetteMiniPill = document.getElementById('pipette-mini-pill')!;
     this.hintTextEl = document.getElementById('hint-text')!;
 
     this.sim = new LabSimulation();
@@ -146,6 +150,12 @@ class App {
       this.completionBanner.classList.add('hidden');
       this.syncHUD();
       this.showToast('Lab glassware reset', 'warn');
+    });
+
+    this.btnVolumeDial.addEventListener('click', () => {
+      const nextVol = this.sim.cycleSelectedVolume();
+      this.btnVolumeDial.textContent = `Dial: ${nextVol} µL`;
+      this.showToast(`Pipette dialed to ${nextVol} µL`, 'success');
     });
 
     this.btnSwitchCam.addEventListener('click', async () => {
@@ -340,16 +350,19 @@ class App {
         break;
       case 'DISPENSE_FIRST_CLICK':
         labAudio.playDispense();
+        if (containerId === 'target') this.scene.spinStirrer();
         if (res.rgb) this.scene.spawnDroplets(res.rgb.r, res.rgb.g, res.rgb.b);
         if (res.message) this.showToast(res.message, 'warn');
         break;
       case 'DISPENSED':
         labAudio.playDispense();
+        if (containerId === 'target') this.scene.spinStirrer();
         if (res.rgb) this.scene.spawnDroplets(res.rgb.r, res.rgb.g, res.rgb.b);
         if (res.message) this.showToast(res.message, 'success');
         break;
       case 'EJECTED':
         labAudio.playEject();
+        this.scene.triggerEjectorAnimation();
         this.scene.spawnFallingTip();
         if (res.message) this.showToast(res.message, 'warn');
         break;
@@ -380,12 +393,16 @@ class App {
       case 'CHALLENGE_COMPLETE':
         labAudio.playDispense();
         labAudio.playSuccess();
+        this.scene.spinStirrer();
         this.scene.spawnDroplets(
           this.sim.protocol.targetR,
           this.sim.protocol.targetG,
           this.sim.protocol.targetB
         );
-        this.completionDetails.textContent = `Accuracy: ${res.accuracy ?? 100}% · +50 Bonus Points`;
+        {
+          const stars = '★'.repeat(res.stars ?? 3) + '☆'.repeat(3 - (res.stars ?? 3));
+          this.completionDetails.textContent = `${stars} · Accuracy: ${res.accuracy ?? 100}% · ${res.elapsedSec ?? 0}s · +50 Bonus`;
+        }
         this.completionBanner.classList.remove('hidden');
         break;
     }
@@ -453,7 +470,13 @@ class App {
       this.scene.updateGyroCamera(this.gyro.getQuaternion());
     }
 
-    this.scene.setPipetteFromNormalized(input.normX, input.normY, input.plungerStage);
+    this.scene.setPipetteFromNormalized(
+      input.normX,
+      input.normY,
+      input.plungerStage,
+      input.velX,
+      input.handRollRad
+    );
 
     const zoneHit = this.scene.detectZone(this.sim.containers);
 
@@ -516,7 +539,25 @@ class App {
       this.dwellIndicator.classList.add('hidden');
     }
 
-    // 5. Update 3D visuals, particles, debug overlay, and render
+    // 5. Update floating mini pipette pill (compact feedback even when menu is hidden)
+    const pState = this.sim.pipette.state;
+    if (pState !== 'NO_TIP' || zoneHit.zone !== 'NONE') {
+      const pipPos = this.scene.getPipetteScreenPosition();
+      this.pipetteMiniPill.style.left = `${pipPos.x}px`;
+      this.pipetteMiniPill.style.top = `${pipPos.y}px`;
+      let pillText = '';
+      if (pState === 'NO_TIP') pillText = 'Need Tip';
+      else if (this.sim.pipette.dispenseStage === 'FIRST_CLICK_DONE') pillText = '2nd Click: Blow-out';
+      else if (pState === 'LOADED') pillText = `${this.sim.pipette.volume} µL · 1st Click`;
+      else if (this.sim.pipette.plungerPrimed) pillText = `Primed (${this.sim.selectedVolume} µL)`;
+      else pillText = `${this.sim.selectedVolume} µL · ${pState === 'CLEAN_TIP' ? 'Clean' : 'Dirty'}`;
+      this.pipetteMiniPill.textContent = pillText;
+      this.pipetteMiniPill.classList.remove('hidden');
+    } else {
+      this.pipetteMiniPill.classList.add('hidden');
+    }
+
+    // 6. Update 3D visuals, particles, debug overlay, and render
     this.scene.syncVisuals(this.sim.containers, this.sim.pipette, this.sim.protocol, zoneHit);
     this.scene.updateEffects(dt);
     this.scene.render();

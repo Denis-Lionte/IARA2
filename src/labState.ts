@@ -58,7 +58,8 @@ export interface ProtocolChallenge {
   completed: boolean;
 }
 
-export const UNIT_VOLUME = 50; // 50 µL per aspiration
+export const UNIT_VOLUME = 50; // Default 50 µL per aspiration
+export type DialVolume = 20 | 50 | 100;
 
 export const REAGENT_PRESETS: Record<string, { name: string; r: number; g: number; b: number }> = {
   blue: { name: 'Blue', r: 0, g: 102, b: 255 },
@@ -87,6 +88,8 @@ export interface ActionResult {
   scoreDelta: number;
   rgb?: RGB;
   accuracy?: number;
+  stars?: 1 | 2 | 3;
+  elapsedSec?: number;
 }
 
 export class LabSimulation {
@@ -104,6 +107,9 @@ export class LabSimulation {
     dispenseStage: 'NONE',
   };
   public score = 100;
+  public selectedVolume: DialVolume = 50;
+  public mistakes = 0;
+  private protocolStartMs = performance.now();
   public protocol: ProtocolChallenge;
   private lastTooDeepWarnAt = 0;
 
@@ -172,9 +178,24 @@ export class LabSimulation {
     };
   }
 
+  public setSelectedVolume(vol: DialVolume): void {
+    if (this.pipette.state === 'LOADED' && this.pipette.volume > 0) return;
+    this.selectedVolume = vol;
+    this.pipette.maxVolume = vol;
+  }
+
+  public cycleSelectedVolume(): DialVolume {
+    const order: DialVolume[] = [20, 50, 100];
+    const next = order[(order.indexOf(this.selectedVolume) + 1) % order.length];
+    this.setSelectedVolume(next);
+    return this.selectedVolume;
+  }
+
   public resetLab(keepProtocol = true): void {
     this.resetContainers();
     this.score = 100;
+    this.mistakes = 0;
+    this.protocolStartMs = performance.now();
     if (keepProtocol) {
       this.protocol.completed = false;
       this.protocol.steps.forEach((s) => {
@@ -187,6 +208,8 @@ export class LabSimulation {
 
   public newChallenge(): void {
     this.resetContainers();
+    this.mistakes = 0;
+    this.protocolStartMs = performance.now();
     this.protocol = this.generateProtocol();
   }
 
@@ -308,6 +331,7 @@ export class LabSimulation {
       container.r = 92;
       container.g = 74;
       container.b = 48;
+      this.mistakes += 1;
       this.score = Math.max(0, this.score - 25);
       return {
         type: 'CONTAMINATION',
@@ -350,6 +374,7 @@ export class LabSimulation {
     // 1. Pressing down when NO_TIP inside a container
     if (this.pipette.state === 'NO_TIP') {
       if (inContainerZone && prevStage === 'FREE' && currStage !== 'FREE') {
+        this.mistakes += 1;
         this.score = Math.max(0, this.score - 10);
         return {
           type: 'NO_TIP_ERROR',
@@ -372,9 +397,9 @@ export class LabSimulation {
         };
       }
 
-      // First click: dispense main volume (45 µL), wait for Second Click blow-out
+      // First click: dispense main volume (leaving 5 µL for blow-out)
       if (currStage === 'FIRST_STOP' && this.pipette.dispenseStage === 'NONE') {
-        const mainVol = Math.min(this.pipette.volume, UNIT_VOLUME - 5);
+        const mainVol = Math.max(1, this.pipette.volume - 5);
         this.mixIntoContainer(container, mainVol);
         this.pipette.volume -= mainVol;
         this.pipette.dispenseStage = 'FIRST_CLICK_DONE';
@@ -389,6 +414,7 @@ export class LabSimulation {
       // Second click: blow out remaining volume
       if (currStage === 'SECOND_STOP') {
         const remaining = this.pipette.volume;
+        const totalDispensed = this.pipette.maxVolume;
         if (remaining > 0) {
           this.mixIntoContainer(container, remaining);
         }
@@ -402,7 +428,7 @@ export class LabSimulation {
         if (container.kind === 'target' && sourceId) {
           const step = this.protocol.steps.find((s) => s.reagentId === sourceId);
           if (step && step.dispensedUnits < step.requiredUnits) {
-            step.dispensedUnits += 1;
+            step.dispensedUnits += Math.max(1, Math.round(totalDispensed / UNIT_VOLUME));
           }
           const completion = this.checkChallengeComplete();
           if (completion) return completion;
@@ -410,7 +436,7 @@ export class LabSimulation {
 
         return {
           type: 'DISPENSED',
-          message: `Blow-out complete (${UNIT_VOLUME} µL into ${container.name})`,
+          message: `Blow-out complete (${totalDispensed} µL into ${container.name})`,
           scoreDelta: 0,
           rgb: dispensedRgb,
         };
@@ -420,10 +446,10 @@ export class LabSimulation {
     }
 
     // 3. Aspirate flow when tip is empty (CLEAN_TIP or USED_DIRTY)
-    // Pressing FIRST_STOP: must be pressed OUTSIDE liquid!
     if (prevStage === 'FREE' && (currStage === 'FIRST_STOP' || currStage === 'SECOND_STOP')) {
       if (isSubmerged) {
         this.pipette.plungerPrimed = false;
+        this.mistakes += 1;
         this.score = Math.max(0, this.score - 5);
         return {
           type: 'BLOW_BUBBLES_ERROR',
@@ -434,7 +460,7 @@ export class LabSimulation {
       this.pipette.plungerPrimed = true;
       return {
         type: 'PRIMED',
-        message: 'First click primed — enter liquid & raise thumb',
+        message: `First click primed (${this.selectedVolume} µL) — enter liquid & raise thumb`,
         scoreDelta: 0,
       };
     }
@@ -445,6 +471,7 @@ export class LabSimulation {
       this.pipette.plungerPrimed = false;
 
       if (zone === 'ABOVE_LIQUID') {
+        this.mistakes += 1;
         this.score = Math.max(0, this.score - 10);
         return {
           type: 'DRAWING_AIR',
@@ -454,17 +481,19 @@ export class LabSimulation {
       }
 
       if (isSubmerged && container) {
-        if (container.volume < UNIT_VOLUME) {
+        const pullVol = this.selectedVolume;
+        if (container.volume < pullVol) {
           return {
             type: 'EMPTY_CONTAINER',
-            message: `${container.name} is empty!`,
+            message: `${container.name} has < ${pullVol} µL!`,
             scoreDelta: 0,
           };
         }
 
-        container.volume -= UNIT_VOLUME;
+        container.volume -= pullVol;
         this.pipette.state = 'LOADED';
-        this.pipette.volume = UNIT_VOLUME;
+        this.pipette.volume = pullVol;
+        this.pipette.maxVolume = pullVol;
         this.pipette.r = container.r;
         this.pipette.g = container.g;
         this.pipette.b = container.b;
@@ -474,7 +503,7 @@ export class LabSimulation {
 
         return {
           type: 'ASPIRATED',
-          message: `Aspirated ${UNIT_VOLUME} µL from ${container.name}`,
+          message: `Aspirated ${pullVol} µL from ${container.name}`,
           scoreDelta: 0,
           rgb: { r: container.r, g: container.g, b: container.b },
         };
@@ -517,12 +546,17 @@ export class LabSimulation {
     if (rgbDist <= 28) {
       this.protocol.completed = true;
       const accuracy = Math.max(0, Math.min(100, Math.round(100 - (rgbDist / 255) * 100)));
+      const elapsedSec = Math.round((performance.now() - this.protocolStartMs) / 1000);
+      const stars: 1 | 2 | 3 =
+        this.mistakes === 0 && accuracy >= 95 ? 3 : this.mistakes <= 1 && accuracy >= 85 ? 2 : 1;
       this.score += 50;
       return {
         type: 'CHALLENGE_COMPLETE',
         message: `Protocol Complete! Accuracy: ${accuracy}% (+50 pts)`,
         scoreDelta: 50,
         accuracy,
+        stars,
+        elapsedSec,
       };
     }
 

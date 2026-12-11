@@ -79,11 +79,18 @@ export class LabScene {
   // Pipette assembly (in world space, controlled by hand/mouse)
   private pipetteGroup: THREE.Group = new THREE.Group();
   private plungerMesh!: THREE.Mesh;
+  private ejectorSleeveMesh!: THREE.Mesh;
   private tipGroup: THREE.Group = new THREE.Group();
   private tipConeMat!: THREE.MeshPhysicalMaterial;
   private tipLiquidMesh!: THREE.Mesh;
   private tipLiquidMat!: THREE.MeshStandardMaterial;
   private tipBottomLocalY = -1.42;
+
+  // Target stirrer & pulsing cues
+  private stirBarMesh: THREE.Mesh | null = null;
+  private stirSpeed = 0;
+  private tipBoxCueRing!: THREE.Mesh;
+  private wasteCueRing!: THREE.Mesh;
 
   // Dynamic effects (in labAnchor local space)
   private particles: Particle[] = [];
@@ -350,6 +357,19 @@ export class LabScene {
     this.labAnchor.add(group);
     this.createLabelElement('tip_box', 'Sterile Tips');
 
+    this.tipBoxCueRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.72, 0.82, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.7,
+      })
+    );
+    this.tipBoxCueRing.rotation.x = -Math.PI / 2;
+    this.tipBoxCueRing.position.set(this.tipBoxX, LAB_FLOOR_Y + 0.03, 0);
+    this.labAnchor.add(this.tipBoxCueRing);
+
     this.tipBoxWire = this.createWireBox(1.4, 1.1, 1.2, 0x38bdf8);
     this.tipBoxWire.position.set(this.tipBoxX, LAB_FLOOR_Y + 0.85, 0);
     this.debugGroup.add(this.tipBoxWire);
@@ -367,14 +387,23 @@ export class LabScene {
       const group = new THREE.Group();
       group.position.set(item.x, LAB_FLOOR_Y, 0);
 
-      const glassGeo = new THREE.CylinderGeometry(
-        BEAKER_RADIUS,
-        BEAKER_RADIUS * 0.94,
-        BEAKER_HEIGHT,
-        28,
-        1,
-        true
-      );
+      const glassGeo = item.isTarget
+        ? new THREE.CylinderGeometry(
+            BEAKER_RADIUS * 0.56,
+            BEAKER_RADIUS * 1.08,
+            BEAKER_HEIGHT,
+            28,
+            1,
+            true
+          )
+        : new THREE.CylinderGeometry(
+            BEAKER_RADIUS,
+            BEAKER_RADIUS * 0.94,
+            BEAKER_HEIGHT,
+            28,
+            1,
+            true
+          );
       const glassMat = new THREE.MeshPhysicalMaterial({
         color: 0xe0f2fe,
         transparent: true,
@@ -389,8 +418,27 @@ export class LabScene {
       glass.position.y = BEAKER_HEIGHT / 2;
       group.add(glass);
 
+      // Graduated volume tick rings (100, 200, 300 µL)
+      const tickMat = new THREE.MeshBasicMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.32,
+      });
+      [0.33, 0.66, 0.98].forEach((frac) => {
+        const tickR = item.isTarget
+          ? THREE.MathUtils.lerp(BEAKER_RADIUS * 1.06, BEAKER_RADIUS * 0.6, frac)
+          : BEAKER_RADIUS * 0.97;
+        const tick = new THREE.Mesh(
+          new THREE.TorusGeometry(tickR, 0.008, 6, 24),
+          tickMat
+        );
+        tick.rotation.x = Math.PI / 2;
+        tick.position.y = 0.03 + frac * LIQUID_MAX_HEIGHT;
+        group.add(tick);
+      });
+
       const bottom = new THREE.Mesh(
-        new THREE.CircleGeometry(BEAKER_RADIUS * 0.94, 28),
+        new THREE.CircleGeometry(item.isTarget ? BEAKER_RADIUS * 1.08 : BEAKER_RADIUS * 0.94, 28),
         glassMat
       );
       bottom.rotation.x = -Math.PI / 2;
@@ -398,7 +446,7 @@ export class LabScene {
       group.add(bottom);
 
       const rim = new THREE.Mesh(
-        new THREE.TorusGeometry(BEAKER_RADIUS, 0.032, 12, 32),
+        new THREE.TorusGeometry(item.isTarget ? BEAKER_RADIUS * 0.56 : BEAKER_RADIUS, 0.032, 12, 32),
         new THREE.MeshStandardMaterial({
           color: 0xbae6fd,
           transparent: true,
@@ -410,12 +458,19 @@ export class LabScene {
       rim.position.y = BEAKER_HEIGHT;
       group.add(rim);
 
-      const liqGeo = new THREE.CylinderGeometry(
-        BEAKER_RADIUS * 0.87,
-        BEAKER_RADIUS * 0.83,
-        1,
-        24
-      );
+      const liqGeo = item.isTarget
+        ? new THREE.CylinderGeometry(
+            BEAKER_RADIUS * 0.62,
+            BEAKER_RADIUS * 0.98,
+            1,
+            24
+          )
+        : new THREE.CylinderGeometry(
+            BEAKER_RADIUS * 0.87,
+            BEAKER_RADIUS * 0.83,
+            1,
+            24
+          );
       liqGeo.translate(0, 0.5, 0);
       const liquidMat = new THREE.MeshStandardMaterial({
         color: 0x0066ff,
@@ -432,6 +487,23 @@ export class LabScene {
       let ghostLine: THREE.Mesh | undefined;
 
       if (item.isTarget) {
+        // Magnetic stirrer plate beneath target flask
+        const stirrerBase = new THREE.Mesh(
+          new THREE.CylinderGeometry(BEAKER_RADIUS * 1.25, BEAKER_RADIUS * 1.32, 0.14, 24),
+          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.4 })
+        );
+        stirrerBase.position.y = -0.05;
+        group.add(stirrerBase);
+
+        // Spinning PTFE magnetic stir bar inside flask bottom
+        this.stirBarMesh = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.045, 0.28, 4, 8),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.2 })
+        );
+        this.stirBarMesh.rotation.z = Math.PI / 2;
+        this.stirBarMesh.position.y = 0.08;
+        group.add(this.stirBarMesh);
+
         goalRingMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
         const goalRing = new THREE.Mesh(
           new THREE.TorusGeometry(BEAKER_RADIUS + 0.08, 0.04, 10, 32),
@@ -514,6 +586,20 @@ export class LabScene {
     this.labAnchor.add(group);
     this.createLabelElement('waste_bin', 'Biohazard Waste');
 
+    this.wasteCueRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.68, 0.78, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.7,
+      })
+    );
+    this.wasteCueRing.rotation.x = -Math.PI / 2;
+    this.wasteCueRing.position.set(this.wasteBinX, LAB_FLOOR_Y + 0.03, 0);
+    this.wasteCueRing.visible = false;
+    this.labAnchor.add(this.wasteCueRing);
+
     this.wasteBinWire = this.createWireCylinder(0.7, 1.0, 0xef4444);
     this.wasteBinWire.position.set(this.wasteBinX, LAB_FLOOR_Y + 1.55, 0);
     this.debugGroup.add(this.wasteBinWire);
@@ -533,6 +619,22 @@ export class LabScene {
     );
     collar.position.y = 0.56;
     this.pipetteGroup.add(collar);
+
+    // Finger hook on collar
+    const hook = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.06, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 })
+    );
+    hook.position.set(0.14, 0.56, 0);
+    this.pipetteGroup.add(hook);
+
+    // Ejector sleeve along nozzle
+    this.ejectorSleeveMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.088, 0.068, 0.36, 14),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.25 })
+    );
+    this.ejectorSleeveMesh.position.y = -0.68;
+    this.pipetteGroup.add(this.ejectorSleeveMesh);
 
     this.plungerMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.05, 0.05, 0.45, 12),
@@ -630,9 +732,13 @@ export class LabScene {
   public setPipetteFromNormalized(
     normX: number,
     normY: number,
-    plungerStage: PlungerStage
+    plungerStage: PlungerStage,
+    velX = 0,
+    handRollRad = -0.08
   ): void {
     this.labAnchor.updateMatrixWorld(true);
+
+    const dynamicTilt = Math.max(-0.35, Math.min(0.35, handRollRad - velX * 1.4));
 
     let worldPos: THREE.Vector3;
     if (this.gyroActive) {
@@ -651,14 +757,14 @@ export class LabScene {
       } else {
         worldPos = this.pipetteGroup.position.clone();
       }
-      const tiltQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.08));
+      const tiltQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, dynamicTilt));
       this.pipetteGroup.quaternion.copy(this.labAnchor.quaternion).multiply(tiltQuat);
     } else {
       worldPos = this.screenNormToPlaneZ0(normX, normY);
       worldPos.x = Math.max(-7.5, Math.min(7.5, worldPos.x));
       worldPos.y = Math.max(-3.0, Math.min(4.2, worldPos.y));
       worldPos.z = 0;
-      this.pipetteGroup.rotation.set(0, 0, -0.08);
+      this.pipetteGroup.rotation.set(0, 0, dynamicTilt);
     }
 
     this.pipetteGroup.position.copy(worldPos);
@@ -667,6 +773,26 @@ export class LabScene {
     const targetPlungerY =
       plungerStage === 'SECOND_STOP' ? 0.62 : plungerStage === 'FIRST_STOP' ? 0.78 : 0.96;
     this.plungerMesh.position.y += (targetPlungerY - this.plungerMesh.position.y) * 0.35;
+    this.ejectorSleeveMesh.position.y += (-0.68 - this.ejectorSleeveMesh.position.y) * 0.2;
+  }
+
+  public triggerEjectorAnimation(): void {
+    this.ejectorSleeveMesh.position.y = -0.88;
+  }
+
+  public spinStirrer(): void {
+    this.stirSpeed = 16;
+  }
+
+  public getPipetteScreenPosition(): { x: number; y: number } {
+    this.pipetteGroup.updateMatrixWorld(true);
+    const v = new THREE.Vector3(0.32, 0.2, 0);
+    v.applyMatrix4(this.pipetteGroup.matrixWorld);
+    v.project(this.camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-v.y * 0.5 + 0.5) * window.innerHeight,
+    };
   }
 
   public getTipWorldPosition(): THREE.Vector3 {
@@ -758,17 +884,20 @@ export class LabScene {
       this.tipLiquidMesh.visible = false;
     }
 
+    // Smooth liquid level & color transitions
     for (const [id, beaker] of this.beakers.entries()) {
       const state = containers.get(id);
       if (!state) continue;
 
       const fillRatio = Math.max(0, Math.min(1, state.volume / state.maxVolume));
-      if (fillRatio <= 0.001) {
+      const targetScaleY = fillRatio * LIQUID_MAX_HEIGHT;
+      if (fillRatio <= 0.001 && beaker.liquidMesh.scale.y < 0.01) {
         beaker.liquidMesh.visible = false;
       } else {
         beaker.liquidMesh.visible = true;
-        beaker.liquidMesh.scale.y = fillRatio * LIQUID_MAX_HEIGHT;
-        beaker.liquidMat.color.setRGB(state.r / 255, state.g / 255, state.b / 255);
+        beaker.liquidMesh.scale.y += (targetScaleY - beaker.liquidMesh.scale.y) * 0.22;
+        const targetCol = new THREE.Color(state.r / 255, state.g / 255, state.b / 255);
+        beaker.liquidMat.color.lerp(targetCol, 0.2);
       }
 
       if (beaker.goalRingMat) {
@@ -798,6 +927,13 @@ export class LabScene {
       beaker.deepWire.position.set(beaker.x, beaker.baseY + 0.2, 0);
       beaker.deepWire.visible = fillRatio > 0.05;
     }
+
+    // Pulsing cues on Tip Box (when NO_TIP) and Waste Bin (when USED_DIRTY)
+    const pulse = 0.45 + 0.35 * Math.sin(performance.now() * 0.005);
+    this.tipBoxCueRing.visible = pipette.state === 'NO_TIP';
+    (this.tipBoxCueRing.material as THREE.MeshBasicMaterial).opacity = pulse;
+    this.wasteCueRing.visible = pipette.state === 'USED_DIRTY';
+    (this.wasteCueRing.material as THREE.MeshBasicMaterial).opacity = pulse;
 
     this.updateWorldLabels(containers, activeHit);
   }
@@ -961,6 +1097,10 @@ export class LabScene {
   }
 
   public updateEffects(dt: number): void {
+    if (this.stirBarMesh && this.stirSpeed > 0.05) {
+      this.stirBarMesh.rotation.y += this.stirSpeed * dt;
+      this.stirSpeed *= Math.max(0, 1 - 1.8 * dt);
+    }
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life += dt;

@@ -130,6 +130,23 @@ body,
   letter-spacing: 0.06em;
 }
 
+#pipette-mini-pill {
+  position: fixed;
+  z-index: 6;
+  transform: translate(0, -50%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(10, 18, 28, 0.78);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(130, 190, 255, 0.32);
+  font-size: 10px;
+  font-weight: 700;
+  color: #e0f2fe;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 #dwell-indicator {
   position: fixed;
   z-index: 6;

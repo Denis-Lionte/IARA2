@@ -14,6 +14,8 @@
       <canvas id="debug-canvas" class="hidden"></canvas>
       <!-- World-space projected container labels -->
       <div id="labels-layer"></div>
+      <!-- Compact floating pipette status pill -->
+      <div id="pipette-mini-pill" class="hidden"></div>
       <!-- Dwell progress ring for waste bin eject -->
       <div id="dwell-indicator" class="hidden">
         <svg viewBox="0 0 44 44">
@@ -29,7 +31,7 @@
       <!-- Compact Top HUD (hidden on startup) -->
       <header id="hud-top" class="hidden">
         <div class="hud-brand">
-          <span class="hud-badge">AR BIO LAB &middot; v1.4.1</span>
+          <span class="hud-badge">AR BIO LAB &middot; v1.5.0</span>
           <h1>Pipetting &amp; Mixing Trainer</h1>
         </div>
 
@@ -69,6 +71,7 @@
         <div class="hud-actions">
           <button id="btn-new-challenge" class="btn btn-primary" title="Generate a new protocol">New Challenge</button>
           <button id="btn-reset" class="btn" title="Reset lab glassware">Reset Lab</button>
+          <button id="btn-volume-dial" class="btn" title="Dial pipette volume (20 / 50 / 100 µL)">Dial: 50 µL</button>
           <button id="btn-switch-cam" class="btn" title="Switch Rear / Front / USB camera">Cam: Rear AR</button>
           <button id="btn-gyro" class="btn" title="Toggle 3D Gyroscope world-locked view">Gyro 3D: Off</button>
           <button id="btn-place-ar" class="btn" title="Place &amp; align lab on a surface in your room">Place AR</button>
