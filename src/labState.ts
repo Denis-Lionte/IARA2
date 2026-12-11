@@ -1,3 +1,5 @@
+import type { PlungerStage } from './handTracker';
+
 export type PipetteState = 'NO_TIP' | 'CLEAN_TIP' | 'LOADED' | 'USED_DIRTY';
 
 export type ZoneType =
@@ -35,6 +37,8 @@ export interface PipetteData {
   b: number;
   sourceId: string | null;
   lastTouchedId: string | null;
+  plungerPrimed: boolean;
+  dispenseStage: 'NONE' | 'FIRST_CLICK_DONE';
 }
 
 export interface ProtocolStep {
@@ -66,11 +70,14 @@ export interface ActionResult {
   type:
     | 'NONE'
     | 'TIP_ATTACHED'
+    | 'PRIMED'
     | 'ASPIRATED'
+    | 'DISPENSE_FIRST_CLICK'
     | 'DISPENSED'
     | 'EJECTED'
     | 'NO_TIP_ERROR'
     | 'DRAWING_AIR'
+    | 'BLOW_BUBBLES_ERROR'
     | 'CONTAMINATION'
     | 'TOO_DEEP_WARN'
     | 'EMPTY_CONTAINER'
@@ -93,6 +100,8 @@ export class LabSimulation {
     b: 255,
     sourceId: null,
     lastTouchedId: null,
+    plungerPrimed: false,
+    dispenseStage: 'NONE',
   };
   public score = 100;
   public protocol: ProtocolChallenge;
@@ -158,6 +167,8 @@ export class LabSimulation {
       b: 255,
       sourceId: null,
       lastTouchedId: null,
+      plungerPrimed: false,
+      dispenseStage: 'NONE',
     };
   }
 
@@ -248,6 +259,8 @@ export class LabSimulation {
     this.pipette.volume = 0;
     this.pipette.sourceId = null;
     this.pipette.lastTouchedId = null;
+    this.pipette.plungerPrimed = false;
+    this.pipette.dispenseStage = 'NONE';
     return {
       type: 'TIP_ATTACHED',
       message: 'Sterile tip attached',
@@ -263,6 +276,8 @@ export class LabSimulation {
     this.pipette.volume = 0;
     this.pipette.sourceId = null;
     this.pipette.lastTouchedId = null;
+    this.pipette.plungerPrimed = false;
+    this.pipette.dispenseStage = 'NONE';
     return {
       type: 'EJECTED',
       message: 'Used tip ejected',
@@ -314,24 +329,42 @@ export class LabSimulation {
   }
 
   /**
-   * Handles primary pinch action inside/above a container.
+   * Handles 3-stage micropipette plunger transitions:
+   * - Aspirate: Press FIRST_STOP outside liquid -> dip into liquid -> raise thumb to FREE.
+   * - Dispense: Press FIRST_STOP in container -> press SECOND_STOP to blow out.
    */
-  public handlePinchInContainer(containerId: string, zone: ZoneType): ActionResult {
-    const container = this.containers.get(containerId);
-    if (!container) return { type: 'NONE', scoreDelta: 0 };
+  public handlePlungerTransition(
+    prevStage: PlungerStage,
+    currStage: PlungerStage,
+    containerId: string | null,
+    zone: ZoneType
+  ): ActionResult {
+    if (prevStage === currStage) return { type: 'NONE', scoreDelta: 0 };
 
+    const inContainerZone =
+      containerId !== null &&
+      (zone === 'ABOVE_LIQUID' || zone === 'OPTIMAL_ZONE' || zone === 'TOO_DEEP');
+    const isSubmerged = zone === 'OPTIMAL_ZONE' || zone === 'TOO_DEEP';
+    const container = containerId ? this.containers.get(containerId) : undefined;
+
+    // 1. Pressing down when NO_TIP inside a container
     if (this.pipette.state === 'NO_TIP') {
-      this.score = Math.max(0, this.score - 10);
-      return {
-        type: 'NO_TIP_ERROR',
-        message: 'Attach a sterile tip first! (-10 pts)',
-        scoreDelta: -10,
-      };
+      if (inContainerZone && prevStage === 'FREE' && currStage !== 'FREE') {
+        this.score = Math.max(0, this.score - 10);
+        return {
+          type: 'NO_TIP_ERROR',
+          message: 'Attach a sterile tip first! (-10 pts)',
+          scoreDelta: -10,
+        };
+      }
+      return { type: 'NONE', scoreDelta: 0 };
     }
 
-    // Dispense if pipette is LOADED
+    // 2. Dispense flow when LOADED
     if (this.pipette.state === 'LOADED' && this.pipette.volume > 0) {
-      if (container.volume + this.pipette.volume > container.maxVolume) {
+      if (!inContainerZone || !container) return { type: 'NONE', scoreDelta: 0 };
+
+      if (container.volume + this.pipette.volume > container.maxVolume && this.pipette.dispenseStage === 'NONE') {
         return {
           type: 'CONTAINER_FULL',
           message: `${container.name} is full!`,
@@ -339,85 +372,131 @@ export class LabSimulation {
         };
       }
 
-      const addedVol = this.pipette.volume;
-      const oldVol = container.volume;
-      const totalVol = oldVol + addedVol;
-
-      if (oldVol === 0) {
-        container.r = this.pipette.r;
-        container.g = this.pipette.g;
-        container.b = this.pipette.b;
-      } else {
-        container.r = Math.round((container.r * oldVol + this.pipette.r * addedVol) / totalVol);
-        container.g = Math.round((container.g * oldVol + this.pipette.g * addedVol) / totalVol);
-        container.b = Math.round((container.b * oldVol + this.pipette.b * addedVol) / totalVol);
-      }
-      container.volume = totalVol;
-
-      const dispensedRgb = { r: this.pipette.r, g: this.pipette.g, b: this.pipette.b };
-      const sourceId = this.pipette.sourceId;
-
-      this.pipette.volume = 0;
-      this.pipette.state = 'USED_DIRTY';
-      // Keep lastTouchedId so dipping back into a different reagent still triggers contamination
-
-      // Update protocol checklist if dispensed into target
-      if (container.kind === 'target' && sourceId) {
-        const step = this.protocol.steps.find((s) => s.reagentId === sourceId);
-        if (step && step.dispensedUnits < step.requiredUnits) {
-          step.dispensedUnits += 1;
-        }
-        const completion = this.checkChallengeComplete();
-        if (completion) {
-          return completion;
-        }
-      }
-
-      return {
-        type: 'DISPENSED',
-        message: `Dispensed ${addedVol} µL into ${container.name}`,
-        scoreDelta: 0,
-        rgb: dispensedRgb,
-      };
-    }
-
-    // Otherwise aspirate (when CLEAN_TIP or USED_DIRTY in same reagent)
-    if (zone === 'ABOVE_LIQUID') {
-      this.score = Math.max(0, this.score - 10);
-      return {
-        type: 'DRAWING_AIR',
-        message: 'Drawing air! Submerge tip below meniscus (-10 pts)',
-        scoreDelta: -10,
-      };
-    }
-
-    if (zone === 'OPTIMAL_ZONE' || zone === 'TOO_DEEP') {
-      if (container.volume < UNIT_VOLUME) {
+      // First click: dispense main volume (45 µL), wait for Second Click blow-out
+      if (currStage === 'FIRST_STOP' && this.pipette.dispenseStage === 'NONE') {
+        const mainVol = Math.min(this.pipette.volume, UNIT_VOLUME - 5);
+        this.mixIntoContainer(container, mainVol);
+        this.pipette.volume -= mainVol;
+        this.pipette.dispenseStage = 'FIRST_CLICK_DONE';
         return {
-          type: 'EMPTY_CONTAINER',
-          message: `${container.name} is empty!`,
+          type: 'DISPENSE_FIRST_CLICK',
+          message: 'First click — press Second Click to blow out!',
           scoreDelta: 0,
+          rgb: { r: this.pipette.r, g: this.pipette.g, b: this.pipette.b },
         };
       }
 
-      container.volume -= UNIT_VOLUME;
-      this.pipette.state = 'LOADED';
-      this.pipette.volume = UNIT_VOLUME;
-      this.pipette.r = container.r;
-      this.pipette.g = container.g;
-      this.pipette.b = container.b;
-      this.pipette.sourceId = container.id;
-      this.pipette.lastTouchedId = container.id;
+      // Second click: blow out remaining volume
+      if (currStage === 'SECOND_STOP') {
+        const remaining = this.pipette.volume;
+        if (remaining > 0) {
+          this.mixIntoContainer(container, remaining);
+        }
+        const dispensedRgb = { r: this.pipette.r, g: this.pipette.g, b: this.pipette.b };
+        const sourceId = this.pipette.sourceId;
 
+        this.pipette.volume = 0;
+        this.pipette.state = 'USED_DIRTY';
+        this.pipette.dispenseStage = 'NONE';
+
+        if (container.kind === 'target' && sourceId) {
+          const step = this.protocol.steps.find((s) => s.reagentId === sourceId);
+          if (step && step.dispensedUnits < step.requiredUnits) {
+            step.dispensedUnits += 1;
+          }
+          const completion = this.checkChallengeComplete();
+          if (completion) return completion;
+        }
+
+        return {
+          type: 'DISPENSED',
+          message: `Blow-out complete (${UNIT_VOLUME} µL into ${container.name})`,
+          scoreDelta: 0,
+          rgb: dispensedRgb,
+        };
+      }
+
+      return { type: 'NONE', scoreDelta: 0 };
+    }
+
+    // 3. Aspirate flow when tip is empty (CLEAN_TIP or USED_DIRTY)
+    // Pressing FIRST_STOP: must be pressed OUTSIDE liquid!
+    if (prevStage === 'FREE' && (currStage === 'FIRST_STOP' || currStage === 'SECOND_STOP')) {
+      if (isSubmerged) {
+        this.pipette.plungerPrimed = false;
+        this.score = Math.max(0, this.score - 5);
+        return {
+          type: 'BLOW_BUBBLES_ERROR',
+          message: 'Press First Click BEFORE entering liquid! (-5 pts)',
+          scoreDelta: -5,
+        };
+      }
+      this.pipette.plungerPrimed = true;
       return {
-        type: 'ASPIRATED',
-        message: `Aspirated ${UNIT_VOLUME} µL from ${container.name}`,
+        type: 'PRIMED',
+        message: 'First click primed — enter liquid & raise thumb',
         scoreDelta: 0,
-        rgb: { r: container.r, g: container.g, b: container.b },
       };
     }
 
+    // Releasing back to FREE: suck in liquid if submerged & primed
+    if (currStage === 'FREE' && prevStage !== 'FREE') {
+      if (!this.pipette.plungerPrimed) return { type: 'NONE', scoreDelta: 0 };
+      this.pipette.plungerPrimed = false;
+
+      if (zone === 'ABOVE_LIQUID') {
+        this.score = Math.max(0, this.score - 10);
+        return {
+          type: 'DRAWING_AIR',
+          message: 'Drawing air! Submerge tip before raising thumb (-10 pts)',
+          scoreDelta: -10,
+        };
+      }
+
+      if (isSubmerged && container) {
+        if (container.volume < UNIT_VOLUME) {
+          return {
+            type: 'EMPTY_CONTAINER',
+            message: `${container.name} is empty!`,
+            scoreDelta: 0,
+          };
+        }
+
+        container.volume -= UNIT_VOLUME;
+        this.pipette.state = 'LOADED';
+        this.pipette.volume = UNIT_VOLUME;
+        this.pipette.r = container.r;
+        this.pipette.g = container.g;
+        this.pipette.b = container.b;
+        this.pipette.sourceId = container.id;
+        this.pipette.lastTouchedId = container.id;
+        this.pipette.dispenseStage = 'NONE';
+
+        return {
+          type: 'ASPIRATED',
+          message: `Aspirated ${UNIT_VOLUME} µL from ${container.name}`,
+          scoreDelta: 0,
+          rgb: { r: container.r, g: container.g, b: container.b },
+        };
+      }
+    }
+
     return { type: 'NONE', scoreDelta: 0 };
+  }
+
+  private mixIntoContainer(container: ContainerState, addedVol: number): void {
+    const oldVol = container.volume;
+    const totalVol = oldVol + addedVol;
+    if (oldVol === 0) {
+      container.r = this.pipette.r;
+      container.g = this.pipette.g;
+      container.b = this.pipette.b;
+    } else {
+      container.r = Math.round((container.r * oldVol + this.pipette.r * addedVol) / totalVol);
+      container.g = Math.round((container.g * oldVol + this.pipette.g * addedVol) / totalVol);
+      container.b = Math.round((container.b * oldVol + this.pipette.b * addedVol) / totalVol);
+    }
+    container.volume = totalVol;
   }
 
   private checkChallengeComplete(): ActionResult | null {

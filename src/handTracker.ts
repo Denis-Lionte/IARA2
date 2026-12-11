@@ -1,13 +1,21 @@
 import { FilesetResolver, HandLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
 
 /**
- * Pinch hysteresis thresholds (normalized MediaPipe coordinates).
- * Tune these values if lighting, camera distance, or hand size varies.
+ * 3-stage micropipette plunger thresholds (normalized MediaPipe coordinates).
+ * FREE (thumb up) -> FIRST_STOP (thumb slightly pressed) -> SECOND_STOP (thumb tucked/hidden).
  */
-export const PINCH_ENGAGE_THRESHOLD = 0.048;
-export const PINCH_RELEASE_THRESHOLD = 0.072;
+export const FIRST_STOP_ENGAGE = 0.078;
+export const FIRST_STOP_RELEASE = 0.092;
+export const SECOND_STOP_ENGAGE = 0.038;
+export const SECOND_STOP_RELEASE = 0.050;
+export const THUMB_HIDDEN_PALM_THRESHOLD = 0.042;
+
+export const PINCH_ENGAGE_THRESHOLD = FIRST_STOP_ENGAGE;
+export const PINCH_RELEASE_THRESHOLD = FIRST_STOP_RELEASE;
 export const EJECT_PINCH_ENGAGE = 0.048;
 export const EJECT_PINCH_RELEASE = 0.072;
+
+export type PlungerStage = 'FREE' | 'FIRST_STOP' | 'SECOND_STOP';
 
 /** Exponential smoothing factor (0 = frozen, 1 = no smoothing) */
 export const HAND_SMOOTHING_ALPHA = 0.36;
@@ -36,7 +44,11 @@ export interface InputSnapshot {
   normX: number;
   /** Normalized screen Y in [0, 1] (0 = top, 1 = bottom) */
   normY: number;
-  /** Primary pinch (thumb tip 4 to index tip 8, or mouse/space) */
+  /** Current 3-stage plunger state */
+  plungerStage: PlungerStage;
+  /** Previous frame's plunger state */
+  prevPlungerStage: PlungerStage;
+  /** Primary pinch (true when plunger is at FIRST_STOP or SECOND_STOP) */
   pinched: boolean;
   /** True only on the frame pinch transitions from false -> true */
   pinchJustPressed: boolean;
@@ -69,7 +81,8 @@ export class HandTracker {
   private smoothY = 0.42;
 
   // Hysteresis states
-  private isPinched = false;
+  private plungerStage: PlungerStage = 'FREE';
+  private prevPlungerStage: PlungerStage = 'FREE';
   private isEjectPinched = false;
   private prevPinched = false;
   private prevEject = false;
@@ -78,7 +91,10 @@ export class HandTracker {
   private mouseNormX = 0.5;
   private mouseNormY = 0.42;
   private mouseDown = false;
+  private rightMouseDown = false;
+  private shiftDown = false;
   private spaceDown = false;
+  private secondStopKeyDown = false;
   private eKeyDown = false;
   private inputBlockedByUI = false;
 
@@ -104,25 +120,37 @@ export class HandTracker {
 
     window.addEventListener('pointerdown', (e) => {
       if (this.inputBlockedByUI) return;
-      if ((e.target as HTMLElement)?.closest('#hud-top, #completion-banner, #ar-panel')) return;
+      if ((e.target as HTMLElement)?.closest('#hud-top, #ar-panel, #completion-banner, #btn-toggle-hud')) return;
       if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.rightMouseDown = true;
     });
 
     window.addEventListener('pointerup', (e) => {
       if (e.button === 0) this.mouseDown = false;
+      if (e.button === 2) this.rightMouseDown = false;
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      if (!this.inputBlockedByUI) e.preventDefault();
     });
 
     window.addEventListener('keydown', (e) => {
+      this.shiftDown = e.shiftKey;
       if (e.code === 'Space') {
         this.spaceDown = true;
+      } else if (e.code === 'KeyF' || e.code === 'Digit2') {
+        this.secondStopKeyDown = true;
       } else if (e.code === 'KeyE') {
         this.eKeyDown = true;
       }
     });
 
     window.addEventListener('keyup', (e) => {
+      this.shiftDown = e.shiftKey;
       if (e.code === 'Space') {
         this.spaceDown = false;
+      } else if (e.code === 'KeyF' || e.code === 'Digit2') {
+        this.secondStopKeyDown = false;
       } else if (e.code === 'KeyE') {
         this.eKeyDown = false;
       }
@@ -325,7 +353,13 @@ export class HandTracker {
       this.smoothX += (this.mouseNormX - this.smoothX) * 0.45;
       this.smoothY += (this.mouseNormY - this.smoothY) * 0.45;
 
-      const pinched = this.mouseDown || this.spaceDown;
+      const stage: PlungerStage =
+        this.rightMouseDown || this.secondStopKeyDown || (this.mouseDown && this.shiftDown)
+          ? 'SECOND_STOP'
+          : this.mouseDown || this.spaceDown
+            ? 'FIRST_STOP'
+            : 'FREE';
+      const pinched = stage !== 'FREE';
       const eject = this.eKeyDown;
 
       const snapshot: InputSnapshot = {
@@ -336,14 +370,17 @@ export class HandTracker {
         mirrored: this.isMirrored(),
         normX: this.smoothX,
         normY: this.smoothY,
+        plungerStage: stage,
+        prevPlungerStage: this.prevPlungerStage,
         pinched,
         pinchJustPressed: pinched && !this.prevPinched,
         ejectPressed: eject,
         ejectJustPressed: eject && !this.prevEject,
-        pinchDistance: pinched ? 0.02 : 0.12,
+        pinchDistance: stage === 'SECOND_STOP' ? 0.02 : stage === 'FIRST_STOP' ? 0.055 : 0.12,
         landmarks: null,
       };
 
+      this.prevPlungerStage = stage;
       this.prevPinched = pinched;
       this.prevEject = eject;
       return snapshot;
@@ -375,16 +412,33 @@ export class HandTracker {
         this.smoothX += (clampedX - this.smoothX) * HAND_SMOOTHING_ALPHA;
         this.smoothY += (clampedY - this.smoothY) * HAND_SMOOTHING_ALPHA;
 
-        // Primary pinch: 4 (thumb tip) to 8 (index tip)
+        // 3-stage plunger: FREE (thumb up) -> FIRST_STOP (slightly pressed) -> SECOND_STOP (thumb tucked/hidden)
         const thumb = mapped[4];
         const index = mapped[8];
+        const indexMcp = mapped[5];
         const pinchDist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+        const thumbToPalm = Math.hypot(thumb.x - indexMcp.x, thumb.y - indexMcp.y);
         this.lastPinchDistance = pinchDist;
 
-        if (!this.isPinched && pinchDist < PINCH_ENGAGE_THRESHOLD) {
-          this.isPinched = true;
-        } else if (this.isPinched && pinchDist > PINCH_RELEASE_THRESHOLD) {
-          this.isPinched = false;
+        const isSecondRaw =
+          pinchDist < SECOND_STOP_ENGAGE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD;
+        const isSecondHold =
+          pinchDist < SECOND_STOP_RELEASE || thumbToPalm < THUMB_HIDDEN_PALM_THRESHOLD;
+
+        if (isSecondRaw) {
+          this.plungerStage = 'SECOND_STOP';
+        } else if (this.plungerStage === 'SECOND_STOP') {
+          if (!isSecondHold) {
+            this.plungerStage = pinchDist > FIRST_STOP_RELEASE ? 'FREE' : 'FIRST_STOP';
+          }
+        } else if (this.plungerStage === 'FIRST_STOP') {
+          if (pinchDist > FIRST_STOP_RELEASE) {
+            this.plungerStage = 'FREE';
+          }
+        } else {
+          if (pinchDist < FIRST_STOP_ENGAGE) {
+            this.plungerStage = 'FIRST_STOP';
+          }
         }
 
         // Secondary pinch: 4 (thumb tip) to 12 (middle tip)
@@ -398,12 +452,18 @@ export class HandTracker {
       } else {
         this.handDetected = false;
         this.lastLandmarks = null;
-        this.isPinched = false;
+        this.plungerStage = 'FREE';
         this.isEjectPinched = false;
       }
     }
 
-    const pinched = this.isPinched || this.spaceDown;
+    const effectiveStage: PlungerStage =
+      this.secondStopKeyDown || (this.mouseDown && this.shiftDown)
+        ? 'SECOND_STOP'
+        : this.spaceDown
+          ? 'FIRST_STOP'
+          : this.plungerStage;
+    const pinched = effectiveStage !== 'FREE';
     const eject = this.isEjectPinched || this.eKeyDown;
 
     const snapshot: InputSnapshot = {
@@ -414,6 +474,8 @@ export class HandTracker {
       mirrored: this.isMirrored(),
       normX: this.smoothX,
       normY: this.smoothY,
+      plungerStage: effectiveStage,
+      prevPlungerStage: this.prevPlungerStage,
       pinched,
       pinchJustPressed: pinched && !this.prevPinched,
       ejectPressed: eject,
@@ -422,6 +484,7 @@ export class HandTracker {
       landmarks: this.lastLandmarks,
     };
 
+    this.prevPlungerStage = effectiveStage;
     this.prevPinched = pinched;
     this.prevEject = eject;
     return snapshot;

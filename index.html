@@ -23,10 +23,13 @@
         <span class="dwell-text">Ejecting...</span>
       </div>
 
-      <!-- Compact Top HUD -->
-      <header id="hud-top">
+      <!-- Minimal floating HUD toggle (hidden UI on start) -->
+      <button id="btn-toggle-hud" class="hud-toggle-fab" title="Show/Hide Lab Controls (H)">&#9776; Menu</button>
+
+      <!-- Compact Top HUD (hidden on startup) -->
+      <header id="hud-top" class="hidden">
         <div class="hud-brand">
-          <span class="hud-badge">AR BIO LAB &middot; v1.3.0</span>
+          <span class="hud-badge">AR BIO LAB &middot; v1.4.0</span>
           <h1>Pipetting &amp; Mixing Trainer</h1>
         </div>
 
@@ -108,8 +111,8 @@
         <pre id="telemetry-content"></pre>
       </aside>
 
-      <!-- Subtle bottom control hint -->
-      <footer id="controls-hint">
+      <!-- Subtle bottom control hint (hidden on startup) -->
+      <footer id="controls-hint" class="hidden">
         <span id="hint-text">Pinch thumb &amp; index to aspirate/dispense &middot; Thumb &amp; middle (or hold over Waste) to eject tip</span>
       </footer>
     </div>

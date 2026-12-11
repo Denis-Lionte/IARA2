@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PlungerStage } from './handTracker';
 import { ContainerState, PipetteData, ProtocolChallenge, ZoneType } from './labState';
 
 export interface ZoneHit {
@@ -626,7 +627,11 @@ export class LabScene {
     return this.camera.position.clone().add(dir.multiplyScalar(dist));
   }
 
-  public setPipetteFromNormalized(normX: number, normY: number, pinched: boolean): void {
+  public setPipetteFromNormalized(
+    normX: number,
+    normY: number,
+    plungerStage: PlungerStage
+  ): void {
     this.labAnchor.updateMatrixWorld(true);
 
     let worldPos: THREE.Vector3;
@@ -659,7 +664,8 @@ export class LabScene {
     this.pipetteGroup.position.copy(worldPos);
     this.pipetteGroup.scale.setScalar(this.labAnchor.scale.x);
 
-    const targetPlungerY = pinched ? 0.72 : 0.92;
+    const targetPlungerY =
+      plungerStage === 'SECOND_STOP' ? 0.62 : plungerStage === 'FIRST_STOP' ? 0.78 : 0.96;
     this.plungerMesh.position.y += (targetPlungerY - this.plungerMesh.position.y) * 0.35;
   }
 

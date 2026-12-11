@@ -173,6 +173,32 @@ body,
   margin-top: 2px;
 }
 
+.hud-toggle-fab {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 25;
+  appearance: none;
+  border: 1px solid rgba(130, 190, 255, 0.35);
+  background: rgba(10, 18, 28, 0.55);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.hud-toggle-fab:hover {
+  opacity: 1;
+  background: rgba(10, 18, 28, 0.85);
+}
+
 #hud-top {
   position: fixed;
   top: 12px;
@@ -588,7 +614,33 @@ body,
 }
 
 @media (max-width: 900px) {
-  #hud-top {
+  .hud-toggle-fab {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 25;
+  appearance: none;
+  border: 1px solid rgba(130, 190, 255, 0.35);
+  background: rgba(10, 18, 28, 0.55);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.hud-toggle-fab:hover {
+  opacity: 1;
+  background: rgba(10, 18, 28, 0.85);
+}
+
+#hud-top {
     top: 8px;
     left: 8px;
     right: 8px;

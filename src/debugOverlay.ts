@@ -95,7 +95,12 @@ export class DebugOverlay {
     const thumb = lms[4];
     const index = lms[8];
     this.ctx.lineWidth = 3.5;
-    this.ctx.strokeStyle = input.pinched ? '#22c55e' : '#f59e0b';
+    this.ctx.strokeStyle =
+      input.plungerStage === 'SECOND_STOP'
+        ? '#22c55e'
+        : input.plungerStage === 'FIRST_STOP'
+          ? '#38bdf8'
+          : '#f59e0b';
     this.ctx.beginPath();
     this.ctx.moveTo(thumb.x * w, thumb.y * h);
     this.ctx.lineTo(index.x * w, index.y * h);
@@ -126,12 +131,12 @@ export class DebugOverlay {
           : `SEARCHING (${input.delegateUsed})`;
 
     const lines = [
-      `VERSION:   v1.3.0`,
+      `VERSION:   v1.4.0`,
       `FPS:       ${fps.toFixed(0)}`,
       `TRACKING:  ${trackLabel}`,
       `PINCH D:   ${input.pinchDistance.toFixed(3)} (<${PINCH_ENGAGE_THRESHOLD} / >${PINCH_RELEASE_THRESHOLD})`,
-      `PINCHED:   ${input.pinched ? 'YES' : 'NO'}  | EJECT (<${EJECT_PINCH_ENGAGE}): ${input.ejectPressed ? 'YES' : 'NO'}`,
-      `PIPETTE:   ${pipette.state}`,
+      `PLUNGER:   ${input.plungerStage}  | EJECT (<${EJECT_PINCH_ENGAGE}): ${input.ejectPressed ? 'YES' : 'NO'}`,
+      `PIPETTE:   ${pipette.state} (primed=${pipette.plungerPrimed})`,
       `LOADED:    ${pipette.volume} µL RGB(${pipette.r}, ${pipette.g}, ${pipette.b})`,
       `ZONE HIT:  ${zoneHit.zone} [${zoneHit.containerId ?? 'none'}]`,
     ];

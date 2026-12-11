@@ -28,6 +28,9 @@ class App {
   private btnPlaceAr: HTMLButtonElement;
   private btnInputMode: HTMLButtonElement;
   private btnDebug: HTMLButtonElement;
+  private btnToggleHud: HTMLButtonElement;
+  private hudTop: HTMLElement;
+  private controlsHint: HTMLElement;
   private arPanel: HTMLElement;
   private arScaleInput: HTMLInputElement;
   private arTiltInput: HTMLInputElement;
@@ -68,6 +71,9 @@ class App {
     this.btnPlaceAr = document.getElementById('btn-place-ar') as HTMLButtonElement;
     this.btnInputMode = document.getElementById('btn-input-mode') as HTMLButtonElement;
     this.btnDebug = document.getElementById('btn-debug') as HTMLButtonElement;
+    this.btnToggleHud = document.getElementById('btn-toggle-hud') as HTMLButtonElement;
+    this.hudTop = document.getElementById('hud-top')!;
+    this.controlsHint = document.getElementById('controls-hint')!;
     this.arPanel = document.getElementById('ar-panel')!;
     this.arScaleInput = document.getElementById('ar-scale') as HTMLInputElement;
     this.arTiltInput = document.getElementById('ar-tilt') as HTMLInputElement;
@@ -91,15 +97,12 @@ class App {
   }
 
   private async initInput(): Promise<void> {
-    this.showToast('Initializing camera & hand tracking...', 'warn');
     const res = await this.tracker.initWebcamAndModel();
     this.updateCameraButtonLabel();
     if (res.ok) {
       this.updateModeUI('webcam');
-      this.showToast(`Camera ready (${this.tracker.getCameraLabel()})`, 'success');
     } else {
       this.updateModeUI('mouse');
-      this.showToast(`Mouse fallback active (${res.reason ?? 'no camera'})`, 'warn');
     }
   }
 
@@ -113,6 +116,17 @@ class App {
     const unlockAudio = () => labAudio.unlock();
     window.addEventListener('pointerdown', unlockAudio, { once: true });
     window.addEventListener('keydown', unlockAudio, { once: true });
+
+    const toggleHud = () => {
+      const hidden = this.hudTop.classList.toggle('hidden');
+      this.controlsHint.classList.toggle('hidden', hidden);
+      this.btnToggleHud.textContent = hidden ? '☰ Menu' : '✕ Hide';
+    };
+
+    this.btnToggleHud.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleHud();
+    });
 
     document.getElementById('btn-new-challenge')!.addEventListener('click', () => {
       this.sim.newChallenge();
@@ -284,6 +298,8 @@ class App {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'KeyD') {
         toggleDebug();
+      } else if (e.code === 'KeyH') {
+        toggleHud();
       }
     });
   }
@@ -292,8 +308,8 @@ class App {
     this.btnInputMode.textContent = mode === 'webcam' ? 'Mode: Webcam' : 'Mode: Mouse';
     this.hintTextEl.textContent =
       mode === 'webcam'
-        ? 'Pinch thumb & index to aspirate/dispense · Thumb & middle (or hold over Waste) to eject tip'
-        : 'Move mouse to position pipette · Left Click / Space to pinch · E (or hold over Waste) to eject tip';
+        ? 'Aspirate: 1st click outside liquid → dip → raise thumb | Dispense: 1st click → 2nd click'
+        : 'Left Click/Space = 1st click · Right Click/F = 2nd click · E = eject · H = menu';
   }
 
   private showToast(message: string, level: 'success' | 'warn' | 'error' = 'success'): void {
@@ -314,9 +330,18 @@ class App {
         labAudio.playTipAttach();
         if (res.message) this.showToast(res.message, 'success');
         break;
+      case 'PRIMED':
+        labAudio.playWarning();
+        if (res.message) this.showToast(res.message, 'success');
+        break;
       case 'ASPIRATED':
         labAudio.playAspirate();
         if (res.message) this.showToast(res.message, 'success');
+        break;
+      case 'DISPENSE_FIRST_CLICK':
+        labAudio.playDispense();
+        if (res.rgb) this.scene.spawnDroplets(res.rgb.r, res.rgb.g, res.rgb.b);
+        if (res.message) this.showToast(res.message, 'warn');
         break;
       case 'DISPENSED':
         labAudio.playDispense();
@@ -332,6 +357,7 @@ class App {
         labAudio.playError();
         if (res.message) this.showToast(res.message, 'error');
         break;
+      case 'BLOW_BUBBLES_ERROR':
       case 'DRAWING_AIR':
         labAudio.playError();
         this.scene.spawnAirBubbles();
@@ -427,7 +453,7 @@ class App {
       this.scene.updateGyroCamera(this.gyro.getQuaternion());
     }
 
-    this.scene.setPipetteFromNormalized(input.normX, input.normY, input.pinched);
+    this.scene.setPipetteFromNormalized(input.normX, input.normY, input.plungerStage);
 
     const zoneHit = this.scene.detectZone(this.sim.containers);
 
@@ -448,15 +474,14 @@ class App {
       }
     }
 
-    // 3. Primary pinch inside container zone
-    if (
-      input.pinchJustPressed &&
-      zoneHit.containerId &&
-      (zoneHit.zone === 'ABOVE_LIQUID' ||
-        zoneHit.zone === 'OPTIMAL_ZONE' ||
-        zoneHit.zone === 'TOO_DEEP')
-    ) {
-      const res = this.sim.handlePinchInContainer(zoneHit.containerId, zoneHit.zone);
+    // 3. 3-stage plunger transitions (FREE <-> FIRST_STOP <-> SECOND_STOP)
+    if (input.plungerStage !== input.prevPlungerStage) {
+      const res = this.sim.handlePlungerTransition(
+        input.prevPlungerStage,
+        input.plungerStage,
+        zoneHit.containerId,
+        zoneHit.zone
+      );
       this.handleActionResult(res, zoneHit.containerId);
     }
 
