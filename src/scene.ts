@@ -211,7 +211,7 @@ export class LabScene {
 
   public setARTransform(normX: number, normY: number, scale: number, tiltDeg: number): void {
     const worldPos = this.screenNormToPlaneZ0(normX, normY);
-    this.labAnchor.position.set(worldPos.x, worldPos.y + 1.15, 0);
+    this.labAnchor.position.set(worldPos.x, worldPos.y - LAB_FLOOR_Y * scale, 0);
     this.labAnchor.scale.setScalar(scale);
     this.labAnchor.rotation.x = THREE.MathUtils.degToRad(tiltDeg);
   }

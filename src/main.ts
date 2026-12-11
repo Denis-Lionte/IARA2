@@ -144,19 +144,24 @@ class App {
     const setPlacementMode = (on: boolean) => {
       this.scene.setPlacementMode(on);
       this.tracker.setInputBlocked(on);
+      this.arDragging = false;
       this.btnPlaceAr.classList.toggle('active-toggle', on);
       this.btnPlaceAr.textContent = on ? 'Lock AR' : 'Place AR';
       this.arPanel.classList.toggle('hidden', !on);
       if (on) {
         this.showToast('Tap or drag to place lab on your desk/object', 'success');
+      } else {
+        this.showToast('AR Lab locked in place!', 'success');
       }
     };
 
-    this.btnPlaceAr.addEventListener('click', () => {
+    this.btnPlaceAr.addEventListener('click', (e) => {
+      e.stopPropagation();
       setPlacementMode(!this.scene.isPlacementMode());
     });
 
-    document.getElementById('btn-ar-lock')!.addEventListener('click', () => {
+    document.getElementById('btn-ar-lock')!.addEventListener('click', (e) => {
+      e.stopPropagation();
       setPlacementMode(false);
     });
 
@@ -204,6 +209,10 @@ class App {
     });
 
     window.addEventListener('pointerup', () => {
+      this.arDragging = false;
+    });
+
+    window.addEventListener('pointercancel', () => {
       this.arDragging = false;
     });
 
