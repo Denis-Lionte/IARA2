@@ -57,6 +57,15 @@ export class LabScene {
   private placementGuide: THREE.Group = new THREE.Group();
   private placementMode = false;
 
+  // Gyro 3D world-locked camera state
+  private gyroActive = false;
+  private baseDistance = 9.8;
+  private anchorBaseQuat = new THREE.Quaternion();
+  private anchorOffset = new THREE.Vector3(0, -0.25, 0);
+  private anchorScale = 1;
+  private anchorTiltDeg = 0;
+  private raycaster = new THREE.Raycaster();
+
   private beakers: Map<string, BeakerVisual> = new Map();
   private debugGroup: THREE.Group = new THREE.Group();
 
@@ -126,8 +135,11 @@ export class LabScene {
   private updateCameraForAspect(): void {
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     const baseZ = aspect < 1.25 ? 11.4 / Math.max(0.62, aspect) : 9.8;
-    this.camera.position.set(0, 0.35, Math.min(18.5, baseZ));
-    this.camera.lookAt(0, -0.25, 0);
+    this.baseDistance = Math.min(18.5, baseZ);
+    if (!this.gyroActive) {
+      this.camera.position.set(0, 0.35, this.baseDistance);
+      this.camera.lookAt(0, -0.25, 0);
+    }
   }
 
   private onResize = (): void => {
@@ -209,22 +221,96 @@ export class LabScene {
     return this.placementMode;
   }
 
-  public setARTransform(normX: number, normY: number, scale: number, tiltDeg: number): void {
-    const worldPos = this.screenNormToPlaneZ0(normX, normY);
-    this.labAnchor.position.set(worldPos.x, worldPos.y - LAB_FLOOR_Y * scale, 0);
-    this.labAnchor.scale.setScalar(scale);
-    this.labAnchor.rotation.x = THREE.MathUtils.degToRad(tiltDeg);
+  public setGyroMode(active: boolean, currentGyroQuat?: THREE.Quaternion): void {
+    this.gyroActive = active;
+    if (active) {
+      this.camera.position.set(0, 0, 0);
+      if (currentGyroQuat) {
+        this.anchorBaseQuat.copy(currentGyroQuat);
+        this.camera.quaternion.copy(currentGyroQuat);
+      }
+      this.applyAnchorPose();
+    } else {
+      this.camera.quaternion.identity();
+      this.updateCameraForAspect();
+      this.labAnchor.position.set(this.anchorOffset.x, this.anchorOffset.y, 0);
+      this.labAnchor.quaternion.setFromEuler(
+        new THREE.Euler(THREE.MathUtils.degToRad(this.anchorTiltDeg), 0, 0)
+      );
+      this.labAnchor.scale.setScalar(this.anchorScale);
+    }
+  }
+
+  public updateGyroCamera(gyroQuat: THREE.Quaternion): void {
+    if (!this.gyroActive) return;
+    this.camera.quaternion.copy(gyroQuat);
+  }
+
+  public recenterInFrontOfCamera(gyroQuat?: THREE.Quaternion): void {
+    if (this.gyroActive && gyroQuat) {
+      this.anchorBaseQuat.copy(gyroQuat);
+    }
+    this.anchorOffset.set(0, -0.25, 0);
+    this.anchorScale = 1;
+    this.anchorTiltDeg = 0;
+    this.applyAnchorPose();
+  }
+
+  private applyAnchorPose(): void {
+    this.labAnchor.scale.setScalar(this.anchorScale);
+    const tiltQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(THREE.MathUtils.degToRad(this.anchorTiltDeg), 0, 0)
+    );
+
+    if (this.gyroActive) {
+      const worldPos = new THREE.Vector3(
+        this.anchorOffset.x,
+        this.anchorOffset.y,
+        -this.baseDistance
+      ).applyQuaternion(this.anchorBaseQuat);
+      this.labAnchor.position.copy(worldPos);
+      this.labAnchor.quaternion.copy(this.anchorBaseQuat).multiply(tiltQuat);
+    } else {
+      this.labAnchor.position.set(this.anchorOffset.x, this.anchorOffset.y, 0);
+      this.labAnchor.quaternion.copy(tiltQuat);
+    }
+  }
+
+  public setARTransform(
+    normX: number,
+    normY: number,
+    scale: number,
+    tiltDeg: number,
+    gyroQuat?: THREE.Quaternion
+  ): void {
+    this.anchorScale = scale;
+    this.anchorTiltDeg = tiltDeg;
+
+    if (this.gyroActive && gyroQuat) {
+      this.anchorBaseQuat.copy(gyroQuat);
+      // Map screen tap [-1..1] to offset in front of camera at baseDistance
+      const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+      const halfH = Math.tan(vFovRad / 2) * this.baseDistance;
+      const halfW = halfH * this.camera.aspect;
+      const offX = (normX * 2 - 1) * halfW;
+      const offY = -(normY * 2 - 1) * halfH - LAB_FLOOR_Y * scale;
+      this.anchorOffset.set(offX, offY, 0);
+      this.applyAnchorPose();
+    } else {
+      const worldPos = this.screenNormToPlaneZ0(normX, normY);
+      this.anchorOffset.set(worldPos.x, worldPos.y - LAB_FLOOR_Y * scale, 0);
+      this.applyAnchorPose();
+    }
   }
 
   public setARScaleAndTilt(scale: number, tiltDeg: number): void {
-    this.labAnchor.scale.setScalar(scale);
-    this.labAnchor.rotation.x = THREE.MathUtils.degToRad(tiltDeg);
+    this.anchorScale = scale;
+    this.anchorTiltDeg = tiltDeg;
+    this.applyAnchorPose();
   }
 
-  public resetARTransform(): void {
-    this.labAnchor.position.set(0, 0, 0);
-    this.labAnchor.scale.setScalar(1);
-    this.labAnchor.rotation.set(0, 0, 0);
+  public resetARTransform(gyroQuat?: THREE.Quaternion): void {
+    this.recenterInFrontOfCamera(gyroQuat);
   }
 
   private buildTipBox(): void {
@@ -541,10 +627,34 @@ export class LabScene {
   }
 
   public setPipetteFromNormalized(normX: number, normY: number, pinched: boolean): void {
-    const worldPos = this.screenNormToPlaneZ0(normX, normY);
-    worldPos.x = Math.max(-7.5, Math.min(7.5, worldPos.x));
-    worldPos.y = Math.max(-3.0, Math.min(4.2, worldPos.y));
-    worldPos.z = 0;
+    this.labAnchor.updateMatrixWorld(true);
+
+    let worldPos: THREE.Vector3;
+    if (this.gyroActive) {
+      const ndc = new THREE.Vector2(normX * 2 - 1, -(normY * 2 - 1));
+      this.raycaster.setFromCamera(ndc, this.camera);
+      const labPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0).applyMatrix4(
+        this.labAnchor.matrixWorld
+      );
+      const hit = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(labPlane, hit)) {
+        const localHit = this.labAnchor.worldToLocal(hit.clone());
+        localHit.x = Math.max(-6.5, Math.min(6.5, localHit.x));
+        localHit.y = Math.max(-2.5, Math.min(4.0, localHit.y));
+        localHit.z = 0;
+        worldPos = this.labAnchor.localToWorld(localHit);
+      } else {
+        worldPos = this.pipetteGroup.position.clone();
+      }
+      const tiltQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.08));
+      this.pipetteGroup.quaternion.copy(this.labAnchor.quaternion).multiply(tiltQuat);
+    } else {
+      worldPos = this.screenNormToPlaneZ0(normX, normY);
+      worldPos.x = Math.max(-7.5, Math.min(7.5, worldPos.x));
+      worldPos.y = Math.max(-3.0, Math.min(4.2, worldPos.y));
+      worldPos.z = 0;
+      this.pipetteGroup.rotation.set(0, 0, -0.08);
+    }
 
     this.pipetteGroup.position.copy(worldPos);
     this.pipetteGroup.scale.setScalar(this.labAnchor.scale.x);

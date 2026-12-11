@@ -1,6 +1,7 @@
 import './style.css';
 import { labAudio } from './audio';
 import { DebugOverlay } from './debugOverlay';
+import { GyroTracker } from './gyro';
 import { HandTracker, InputMode } from './handTracker';
 import { ActionResult, LabSimulation } from './labState';
 import { LabScene } from './scene';
@@ -11,6 +12,7 @@ class App {
   private sim: LabSimulation;
   private scene: LabScene;
   private tracker: HandTracker;
+  private gyro: GyroTracker;
   private debugOverlay: DebugOverlay;
 
   // DOM elements
@@ -22,6 +24,7 @@ class App {
   private targetSwatchEl: HTMLElement;
   private currentSwatchEl: HTMLElement;
   private btnSwitchCam: HTMLButtonElement;
+  private btnGyro: HTMLButtonElement;
   private btnPlaceAr: HTMLButtonElement;
   private btnInputMode: HTMLButtonElement;
   private btnDebug: HTMLButtonElement;
@@ -61,6 +64,7 @@ class App {
     this.targetSwatchEl = document.getElementById('target-swatch')!;
     this.currentSwatchEl = document.getElementById('current-swatch')!;
     this.btnSwitchCam = document.getElementById('btn-switch-cam') as HTMLButtonElement;
+    this.btnGyro = document.getElementById('btn-gyro') as HTMLButtonElement;
     this.btnPlaceAr = document.getElementById('btn-place-ar') as HTMLButtonElement;
     this.btnInputMode = document.getElementById('btn-input-mode') as HTMLButtonElement;
     this.btnDebug = document.getElementById('btn-debug') as HTMLButtonElement;
@@ -77,6 +81,7 @@ class App {
     this.sim = new LabSimulation();
     this.scene = new LabScene(threeCanvas, labelsLayer);
     this.tracker = new HandTracker(videoEl);
+    this.gyro = new GyroTracker();
     this.debugOverlay = new DebugOverlay(debugCanvas, telemetryBox, telemetryContent);
 
     this.bindUI();
@@ -141,6 +146,35 @@ class App {
       }
     });
 
+    const toggleGyro = async (forceOn?: boolean) => {
+      const wantOn = forceOn !== undefined ? forceOn : !this.gyro.isEnabled();
+      if (wantOn) {
+        const res = await this.gyro.enable();
+        if (!res.ok) {
+          this.showToast(res.reason ?? 'Gyro unavailable', 'warn');
+          return;
+        }
+        // Give sensor a brief moment to emit first reading, or use current quat
+        setTimeout(() => {
+          this.scene.setGyroMode(true, this.gyro.getQuaternion());
+        }, 80);
+        this.btnGyro.textContent = 'Gyro 3D: On';
+        this.btnGyro.classList.add('active-toggle');
+        this.showToast('3D Gyroscope active — turn your phone to look around!', 'success');
+      } else {
+        this.gyro.disable();
+        this.scene.setGyroMode(false);
+        this.btnGyro.textContent = 'Gyro 3D: Off';
+        this.btnGyro.classList.remove('active-toggle');
+        this.showToast('Gyro 3D off (flat view)', 'warn');
+      }
+    };
+
+    this.btnGyro.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void toggleGyro();
+    });
+
     const setPlacementMode = (on: boolean) => {
       this.scene.setPlacementMode(on);
       this.tracker.setInputBlocked(on);
@@ -149,6 +183,9 @@ class App {
       this.btnPlaceAr.textContent = on ? 'Lock AR' : 'Place AR';
       this.arPanel.classList.toggle('hidden', !on);
       if (on) {
+        if (!this.gyro.isEnabled() && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+          void toggleGyro(true);
+        }
         this.showToast('Tap or drag to place lab on your desk/object', 'success');
       } else {
         this.showToast('AR Lab locked in place!', 'success');
@@ -170,7 +207,9 @@ class App {
       this.arNormY = 0.62;
       this.arScaleInput.value = '1';
       this.arTiltInput.value = '0';
-      this.scene.resetARTransform();
+      this.scene.resetARTransform(
+        this.gyro.isEnabled() ? this.gyro.getQuaternion() : undefined
+      );
     });
 
     const applyARSliders = () => {
@@ -192,7 +231,8 @@ class App {
         this.arNormX,
         this.arNormY,
         parseFloat(this.arScaleInput.value),
-        parseFloat(this.arTiltInput.value)
+        parseFloat(this.arTiltInput.value),
+        this.gyro.isEnabled() ? this.gyro.getQuaternion() : undefined
       );
     });
 
@@ -204,7 +244,8 @@ class App {
         this.arNormX,
         this.arNormY,
         parseFloat(this.arScaleInput.value),
-        parseFloat(this.arTiltInput.value)
+        parseFloat(this.arTiltInput.value),
+        this.gyro.isEnabled() ? this.gyro.getQuaternion() : undefined
       );
     });
 
@@ -381,6 +422,11 @@ class App {
 
     const input = this.tracker.update(nowMs);
     this.updateHandBadge(input.mode, input.trackingActive);
+
+    if (this.gyro.isEnabled() && this.gyro.hasOrientationData()) {
+      this.scene.updateGyroCamera(this.gyro.getQuaternion());
+    }
+
     this.scene.setPipetteFromNormalized(input.normX, input.normY, input.pinched);
 
     const zoneHit = this.scene.detectZone(this.sim.containers);
